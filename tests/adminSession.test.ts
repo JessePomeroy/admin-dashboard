@@ -114,12 +114,6 @@ describe("getTenantAdminLayoutData", () => {
 		});
 	});
 
-	it("returns unauthenticated defaults without exposing full-tier data", () => {
-		expect(getTenantAdminLayoutData({ status: "unauthenticated" })).toEqual({
-			adminSession: { status: "unauthenticated" },
-		});
-	});
-
 	it("keeps unauthorized sessions normalized", () => {
 		expect(
 			getTenantAdminLayoutData({

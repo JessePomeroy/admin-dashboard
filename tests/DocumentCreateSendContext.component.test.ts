@@ -53,6 +53,10 @@ const reader = { invoice: "getInvoice", quote: "getQuote", contract: "getContrac
 const creator = { invoice: "createInvoice", quote: "createQuote", contract: "createContract" };
 const idArgument = { invoice: "invoiceId", quote: "quoteId", contract: "contractId" };
 
+// The pages wait a real second between send retries; documentEmailRequest.test.ts covers those waits.
+const realSetTimeout = globalThis.setTimeout;
+const shortTimeout = (callback: () => void, delay = 0) => realSetTimeout(callback, Math.min(delay, 5));
+
 let component: ReturnType<typeof mount> | undefined;
 let kind: DocumentKind;
 let firstPost: ReturnType<typeof Promise.withResolvers<Response>>;
@@ -277,6 +281,7 @@ beforeEach(() => {
 		return rejectUnexpected(`${init?.method ?? "GET"} ${url.pathname}`);
 	});
 	vi.stubGlobal("fetch", transport.fetch);
+	vi.stubGlobal("setTimeout", shortTimeout);
 });
 
 afterEach(async () => {

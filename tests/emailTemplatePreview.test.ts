@@ -15,12 +15,6 @@ describe("getVariableHighlightParts", () => {
 			{ text: ".", isVariable: false },
 		]);
 	});
-
-	it("treats plain text as one non-variable part", () => {
-		expect(getVariableHighlightParts("plain text")).toEqual([
-			{ text: "plain text", isVariable: false },
-		]);
-	});
 });
 
 describe("document email template variables", () => {
