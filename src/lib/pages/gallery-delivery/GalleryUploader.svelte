@@ -205,6 +205,8 @@ function formatFileSize(bytes: number): string {
 					{completedCount}/{totalCount} uploaded
 					{#if paused}
 						<span>— paused</span>
+					{:else if uploadState.waitingToRetry && hasQueuedWork}
+						<span>— upload interrupted, trying again automatically</span>
 					{/if}
 					{#if hasErrors}
 						<span class="error-text">— some failed</span>
