@@ -158,6 +158,29 @@ describe("editor media page navigation", () => {
 		expect(queries.latest("media:placed").args.ids).toEqual(["replacement"]);
 	});
 
+	it("keeps one attachment subscription while form edits leave the attached files alone", async () => {
+		const { queries, media } = await render();
+		const placed = () => queries.subscriptions.filter(entry => entry.name === "media:placed");
+		component!.setReferences(["first", "second"]); await tick();
+		queries.emit(queries.latest("media:placed"), [asset("first"), asset("second")]); await tick();
+		const settled = placed().length;
+		// Typing a caption replaces the photo list, so the editor hands over a new, equal array.
+		for (let key = 0; key < 20; key++) {
+			component!.setReferences(["first", "second"]); await tick();
+			expect([...media.byId.keys()]).toEqual(expect.arrayContaining(["first", "second"]));
+		}
+		expect(placed()).toHaveLength(settled);
+		expect(placed().filter(entry => entry.active)).toHaveLength(1);
+
+		// Adding, reordering and removing files still ask for the new list.
+		for (const ids of [["first", "second", "third"], ["third", "first", "second"], []]) {
+			component!.setReferences(ids); await tick();
+			expect(queries.latest("media:placed").args).toEqual({ siteUrl: "example.test", ids });
+			expect(placed().filter(entry => entry.active)).toHaveLength(1);
+		}
+		expect(placed()).toHaveLength(settled + 3);
+	});
+
 	it("keeps keyboard focus inside the picker when paging disables the focused control", async () => {
 		const opener = document.createElement("button");
 		document.body.append(opener); opener.focus();

@@ -23,9 +23,12 @@ export function createEditorMedia(options: {
 		siteUrl: options.siteUrl,
 		paginationOpts: { numItems: 100, maximumRowsRead: 100, cursor, id: requestId },
 	}), { keepPreviousData: false }) : null;
+	// Typing a photo's caption or alt text replaces the list the references come from.
+	// A string compares by value, so the query restarts only when the files change.
+	const placedIds = $derived(JSON.stringify([...new Set(options.references())]));
 	const placedQuery = options.placed ? useQuery(options.placed, () => ({
 		siteUrl: options.siteUrl,
-		ids: [...new Set(options.references())],
+		ids: JSON.parse(placedIds) as string[],
 	})) : null;
 	let uploads = $state<PortfolioMediaAsset[]>([]);
 	const result = $derived(libraryQuery?.data as EditorMediaPage | undefined);
