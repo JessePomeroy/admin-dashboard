@@ -13,24 +13,33 @@ export function createEditorMedia(options: {
 	placed: FunctionReference<"query"> | undefined;
 	references: () => string[];
 	pickerIncludesAttachments?: boolean;
+	/** Lets uploads pause the library page until the picker opens. Omit it to read the page at all times. */
+	pickerOpen?: () => boolean;
 }) {
 	// Retain cursor history, not old asset pages or additional subscriptions.
 	let cursors = $state<(string | null)[]>([null]);
 	let requestId = $state(0);
 	let switchingPage = $state(false);
 	const cursor = $derived(cursors[cursors.length - 1]);
-	const libraryQuery = options.list ? useQuery(options.list, () => ({
+	// Every upload changes the library, which would send its whole page again.
+	let libraryPaused = $state(false);
+	const libraryNeeded = $derived(!libraryPaused || !!options.pickerOpen?.());
+	$effect(() => { if (options.pickerOpen?.()) libraryPaused = false; });
+	const libraryQuery = options.list ? useQuery(options.list, () => libraryNeeded ? {
 		siteUrl: options.siteUrl,
 		paginationOpts: { numItems: 100, maximumRowsRead: 100, cursor, id: requestId },
-	}), { keepPreviousData: false }) : null;
+	} : "skip", { keepPreviousData: false }) : null;
+	let uploads = $state<PortfolioMediaAsset[]>([]);
+	// Files that arrived with their record in hand. Attaching one must not reload all the others.
+	let inHand = $state.raw<ReadonlySet<string>>(new Set());
 	// Typing a photo's caption or alt text replaces the list the references come from.
 	// A string compares by value, so the query restarts only when the files change.
-	const placedIds = $derived(JSON.stringify([...new Set(options.references())]));
+	const placedIds = $derived(JSON.stringify([...new Set(options.references())].filter(id => !inHand.has(id))));
+	// Thumbnails stay up while a changed list loads.
 	const placedQuery = options.placed ? useQuery(options.placed, () => ({
 		siteUrl: options.siteUrl,
 		ids: JSON.parse(placedIds) as string[],
-	})) : null;
-	let uploads = $state<PortfolioMediaAsset[]>([]);
+	}), { keepPreviousData: true }) : null;
 	const result = $derived(libraryQuery?.data as EditorMediaPage | undefined);
 	const splitError = new Error("This media page changed. Retry to reload it.");
 	const pageError = $derived(result?.pageStatus === "SplitRequired" ? splitError : libraryQuery?.error);
@@ -73,8 +82,15 @@ export function createEditorMedia(options: {
 				requestId += 1;
 			},
 		} : undefined,
-		addUpload(asset: PortfolioMediaAsset) { uploads = [asset, ...uploads.filter(item => item._id !== asset._id)]; },
-		resetUploads() { uploads = []; },
+		/** Call before attaching a file whose record is already here: a new upload or a library choice. */
+		addUpload(asset: PortfolioMediaAsset) {
+			uploads = [asset, ...uploads.filter(item => item._id !== asset._id)];
+			// A file that is already attached keeps its live record.
+			if (!options.references().includes(asset._id)) inHand = new Set([...inHand, asset._id]);
+			// Without an attached-media query, the library page is also where thumbnails come from.
+			if (options.placed && options.pickerOpen && !options.pickerOpen()) libraryPaused = true;
+		},
+		resetUploads() { uploads = []; inHand = new Set(); },
 	};
 }
 
