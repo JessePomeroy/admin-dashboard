@@ -84,3 +84,10 @@ it("keeps unsaved notes when the list updates behind the open inquiry", async ()
 	expect(document.querySelector("textarea")?.value).toBe("Send the estimate");
 	expect(reads["inquiries:getWorkflow"]).toBe(1);
 });
+
+it("offers a new lead in the client list without reopening the inquiry", async () => {
+	const { reads } = await openInquiry();
+	button("create lead from inquiry").click();
+	await settle();
+	expect(reads).toEqual({ "inquiries:getWorkflow": 2, "inquiries:clientOptions": 2 });
+});

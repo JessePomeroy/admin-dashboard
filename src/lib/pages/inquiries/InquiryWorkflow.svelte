@@ -42,6 +42,8 @@ $effect(() => {
 
 $effect(() => {
 	const args = { id: inquiryId, paginationOpts: { cursor: cursors[cursors.length - 1], numItems: 25 } };
+	// Creating a lead adds a client to choose from.
+	version;
 	let active = true;
 	options = null;
 	optionsError = false;
