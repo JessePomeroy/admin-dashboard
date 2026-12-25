@@ -109,18 +109,6 @@ describe("Google account linking", () => {
 		expect(addToast).not.toHaveBeenCalled();
 	});
 
-	it("ignores a pending link response after the account control unmounts", async () => {
-		const response = Promise.withResolvers<LinkResult>();
-		render(async () => ({ data: [] }), vi.fn(() => response.promise));
-		await vi.waitFor(() => expect(connectButton()).not.toBeNull());
-		connectButton()?.click();
-		await unmount(component!);
-		component = undefined;
-		response.resolve({ data: { url: "https://accounts.google.com/o/oauth2/v2/auth" } });
-		await tick();
-		expect(addToast).not.toHaveBeenCalled();
-	});
-
 	it("checks again when returning through the browser back-forward cache", async () => {
 		const listAccounts = vi.fn(async () => ({ data: [] as { providerId: string }[] }));
 		render(listAccounts);

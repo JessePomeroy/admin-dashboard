@@ -24,6 +24,8 @@ afterEach(async () => {
 	if (component) await unmount(component);
 	component = undefined;
 	document.body.replaceChildren();
+	// An edited post leaves a recovery draft that the next test would restore.
+	sessionStorage.clear();
 });
 
 async function render(firstPage: PortfolioMediaPage | Error) {
@@ -79,6 +81,30 @@ async function editDraft() {
 }
 
 describe("blog media-library pagination", () => {
+	it("keeps the linked-image query open while the post is edited, and restarts it when an image is added", async () => {
+		const { queries } = await render(mediaPage([mediaAsset("first")]));
+		const opened = () => queries.subscriptions.filter(entry => entry.name === "media:placed").length;
+		const linked = queries.latest("media:placed");
+		const before = opened();
+		for (let edit = 0; edit < 10; edit++) {
+			for (const label of ["Image alt text", "Image caption"]) {
+				const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+				input.value = `${label} ${edit}`;
+				input.dispatchEvent(new Event("change", { bubbles: true }));
+				await tick();
+			}
+		}
+		expect(document.querySelector<HTMLInputElement>('input[aria-label="Image caption"]')?.value).toBe("Image caption 9");
+		expect(opened()).toBe(before);
+		expect(linked.active).toBe(true);
+
+		await openPicker();
+		button("add", picker()).click();
+		await tick();
+		await vi.waitFor(() => expect(queries.latest("media:placed").args.ids?.toSorted()).toEqual(["attached", "first"]));
+		expect(linked.active).toBe(false);
+	});
+
 	it.each(["Image alt text", "Image caption"])("preserves focused, uncommitted %s when a pending media page arrives", async (label) => {
 		const { queries, mutation } = await render(mediaPage([mediaAsset("first")], "second"));
 		await openPicker();
