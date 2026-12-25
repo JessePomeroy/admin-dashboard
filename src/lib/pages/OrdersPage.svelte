@@ -52,6 +52,7 @@ function toAdminOrder(order: Order): AdminOrder { return {
 		customerEmail: order.customerEmail,
 		customerName: order.customerName || "",
 		total: order.total,
+		tax: order.tax,
 		stripeFees: order.stripeFees,
 		stripeFeeCurrency: order.stripeFeeCurrency,
 		stripeFeeChargeId: order.stripeFeeChargeId,

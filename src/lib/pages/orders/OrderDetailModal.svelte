@@ -5,6 +5,7 @@ import type { OrderStatus } from "../../types";
 import {
 	getStripeFeeCapturePresentation,
 	formatStripeMinorUnits,
+	salesTaxMinorUnits,
 	type AdminOrder,
 } from "./orderPresentation";
 
@@ -17,6 +18,7 @@ interface Props {
 
 let { order, onclose, onupdatestatus, onsavenotes }: Props = $props();
 let stripeFee = $derived(getStripeFeeCapturePresentation(order));
+let salesTax = $derived(salesTaxMinorUnits(order));
 
 const statuses: OrderStatus[] = [
 	"new",
@@ -87,12 +89,28 @@ async function saveNotes() {
 			<h3 class="section-label">items</h3>
 			<ul class="items-list">
 				{#each order.items || [] as item}
-					<li>
-						{item.productName} x {item.quantity} — {formatStripeMinorUnits(item.price, order.currency)}
+					<li class="amount-row">
+						<span>{item.productName} x {item.quantity}</span>
+						<span class="amount">{formatStripeMinorUnits(item.price, order.currency)}</span>
 					</li>
 				{/each}
 			</ul>
-			<p class="items-total">total: {formatStripeMinorUnits(order.total, order.currency)}</p>
+			<dl class="order-summary">
+				{#if salesTax !== null}
+					<div class="amount-row">
+						<dt>subtotal</dt>
+						<dd class="amount">{formatStripeMinorUnits(order.total - salesTax, order.currency)}</dd>
+					</div>
+					<div class="amount-row">
+						<dt>sales tax</dt>
+						<dd class="amount">{formatStripeMinorUnits(salesTax, order.currency)}</dd>
+					</div>
+				{/if}
+				<div class="amount-row order-total">
+					<dt>total</dt>
+					<dd class="amount">{formatStripeMinorUnits(order.total, order.currency)}</dd>
+				</div>
+			</dl>
 		</div>
 
 		<div class="modal-section fee-section">
@@ -209,8 +227,32 @@ async function saveNotes() {
 		color: var(--admin-text);
 	}
 
-	.items-total {
+	.amount-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: 16px;
+	}
+
+	.amount {
+		margin: 0;
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+		white-space: nowrap;
+	}
+
+	.order-summary {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
 		margin: 10px 0 0;
+		padding-top: 10px;
+		border-top: 1px solid var(--admin-border);
+		font-size: 0.86rem;
+		color: var(--admin-text-muted);
+	}
+
+	.order-total {
 		font-weight: 500;
 		font-size: 0.9rem;
 		color: var(--admin-heading);
