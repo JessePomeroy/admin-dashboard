@@ -47,6 +47,7 @@ export interface GalleryUploadFile {
 	registrationStarted?: boolean;
 	checkpointId?: string;
 	connectionFailures?: number;
+	lostConnection?: boolean;
 }
 
 export interface GalleryUploadSnapshot extends GalleryUploadBatchSummary {
@@ -185,7 +186,9 @@ export function createGalleryUploadController(
 			selectedFileIds: [...selectedFileIds],
 			deletingSelected,
 			paused,
-			waitingToRetry: retryTimer !== undefined,
+			waitingToRetry:
+				retryTimer !== undefined &&
+				files.some((file) => file.status === "pending" && file.lostConnection),
 			visibleCompletedCount,
 			totalCount: batchTotalCount,
 			completedCount,
@@ -319,6 +322,13 @@ export function createGalleryUploadController(
 		try {
 			const contentType = galleryFileContentType(next.file);
 			const signal = next.controller.signal;
+			if (next.lostConnection) {
+				// The session was dropped with the connection. A new one proves the server
+				// can be reached, so a further failure counts against this photo.
+				await ensureUploadSession();
+				throwIfCanceled(signal);
+				reachedServer = true;
+			}
 			if (!next.originalUploaded) {
 				// An upload's response may fail after bytes reached storage. Retain
 				// that exact target until cleanup succeeds before issuing a new key.
@@ -417,6 +427,8 @@ export function createGalleryUploadController(
 			} else if (canRetryConnection(next, err, reachedServer)) {
 				next.status = "pending";
 				next.progress = next.originalUploaded ? 70 : 0;
+				next.lostConnection = true;
+				uploadSession = null;
 				waitToRetry();
 			} else {
 				next.status = "error";
@@ -514,6 +526,7 @@ export function createGalleryUploadController(
 		target.pauseRequested = undefined;
 		target.controller = undefined;
 		target.connectionFailures = undefined;
+		target.lostConnection = undefined;
 		stopWaitingToRetry();
 		emitChange();
 		processQueue();
@@ -531,6 +544,7 @@ export function createGalleryUploadController(
 			file.pauseRequested = undefined;
 			file.controller = undefined;
 			file.connectionFailures = undefined;
+			file.lostConnection = undefined;
 			changed = true;
 		}
 		if (!changed) return;

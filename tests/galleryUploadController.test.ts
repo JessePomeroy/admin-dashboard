@@ -731,6 +731,10 @@ describe("uploads that lose their connection", () => {
 			if (!online) throw new TypeError("Failed to fetch");
 		};
 		const storage = createStorage({
+			startUploadSession: vi.fn(async () => {
+				await request();
+				return { token: "session", expiresAt: Date.now() + 15 * 60_000 };
+			}),
 			presign: vi.fn(async (input) => {
 				await request();
 				return { r2Key: `site/gallery/original/${input.filename}`, uploadUrl: "/upload" };
@@ -774,6 +778,8 @@ describe("uploads that lose their connection", () => {
 		expect(controller.getSnapshot().retryableErrorCount).toBeLessThanOrEqual(9);
 		expect(statuses(controller.getSnapshot()).filter((status) => status === "pending").length)
 			.toBeGreaterThanOrEqual(191);
+		// These photos need "retry all", so the page must not say it is trying again.
+		expect(controller.getSnapshot().waitingToRetry).toBe(false);
 
 		addImage.mockResolvedValue("image");
 		await vi.advanceTimersByTimeAsync(5_000);
@@ -796,6 +802,31 @@ describe("uploads that lose their connection", () => {
 		expect(snapshot.files[0]).toMatchObject({ status: "error", error: "Failed to fetch" });
 		expect(snapshot.retryableErrorCount).toBe(1);
 		expect(snapshot.waitingToRetry).toBe(false);
+	});
+
+	it.each(["processing", "saving"])("gives up on photos whose %s keeps failing", async (step) => {
+		const fail = (name: string) => {
+			if (/photo-[012]\.jpg$/.test(name)) throw new TypeError("Failed to fetch");
+		};
+		const storage = createStorage({
+			process: vi.fn(async ({ r2Key }) => {
+				if (step === "processing") fail(r2Key);
+			}),
+		});
+		const { controller } = createController({
+			storage,
+			addImage: vi.fn(async ({ filename }) => {
+				if (step === "saving") fail(filename);
+				return filename;
+			}),
+		});
+		controller.addFiles(names(20));
+		await vi.advanceTimersByTimeAsync(5 * 60_000);
+		expect(controller.getSnapshot()).toMatchObject({
+			completedCount: 17,
+			retryableErrorCount: 3,
+			waitingToRetry: false,
+		});
 	});
 
 	it("retries the last photo without waiting for another one to succeed", async () => {
