@@ -111,9 +111,11 @@ let draftSlug = $derived(form.slug?.trim() || "");
 let slugChanged = $derived(Boolean(publishedSlug && draftSlug && publishedSlug !== draftSlug));
 let archived = $derived(Boolean(editorState?.archivedAt));
 let mediaPlacements = $derived(postMediaReviewPlacements(form));
-let mediaAssetIds = $derived([...new Set(mediaPlacements.map((placement) => placement.assetId))]);
+// Every key typed in the post rebuilds its placements. A string compares by value,
+// so the query below restarts only when the linked files change.
+let mediaAssetIds = $derived(JSON.stringify([...new Set(mediaPlacements.map((placement) => placement.assetId))]));
 const mediaQuery = getManyMediaAssets
-	? useQuery(getManyMediaAssets, () => ({ siteUrl: config.siteUrl, ids: mediaAssetIds }))
+	? useQuery(getManyMediaAssets, () => ({ siteUrl: config.siteUrl, ids: JSON.parse(mediaAssetIds) as string[] }))
 	: null;
 // Linked-image loading/review stays independent of the current library page.
 const mediaLibrary = createEditorMedia({
