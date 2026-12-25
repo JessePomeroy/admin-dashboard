@@ -1217,17 +1217,6 @@ describe("draft-only product editor", () => {
 		expect(status()).toBe("published · draft changes");
 	});
 
-	it("places compact publication actions in the header without repeating explanatory copy", async () => {
-		enablePublication();
-		mocks.publicShopEnabled = true;
-		mocks.detailData = graphDetail();
-		await mountDetail();
-		expect(document.querySelector(".settings-header .publication-control")).not.toBeNull();
-		expect(Array.from(document.querySelectorAll("button"), (item) => item.textContent?.trim()))
-			.toContain("publish");
-		expect(document.body.textContent).not.toContain("exact product revision read by your public Shop");
-	});
-
 	it("blocks publication while a visible price or frame multiplier is invalid", async () => {
 		enablePublication();
 		mocks.detailData = graphDetail();

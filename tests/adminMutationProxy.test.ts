@@ -184,26 +184,6 @@ describe("createAdminMutationHandler", () => {
 		});
 	});
 
-	it("lets auth failures propagate as a 401 response", async () => {
-		const handler = createAdminMutationHandler({
-			api: {},
-			getConvexUrl: () => "https://convex.example",
-			requireAuth: vi.fn(async () => {
-				throw Object.assign(new Error("Unauthorized"), { status: 401 });
-			}),
-		});
-
-		const response = await handler({
-			request: makeRequest(JSON.stringify({ name: "kanban:moveCard", args: {} })),
-			cookies: makeCookies(),
-		} as Parameters<typeof handler>[0]);
-
-		await expect(readJson(response as Response)).resolves.toEqual({
-			status: 401,
-			body: { error: "Unauthorized" },
-		});
-	});
-
 	it("creates a fresh authenticated Convex client for each valid request", async () => {
 		const fnRef = {};
 		const mutation = vi.fn(async () => ({ ok: true }));

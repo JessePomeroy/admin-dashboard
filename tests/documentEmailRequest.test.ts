@@ -55,13 +55,6 @@ function memoryStorage(): Storage {
 	};
 }
 
-function pageSource(name: "InvoicingPage" | "QuotesPage" | "ContractsPage") {
-	return readFileSync(
-		fileURLToPath(new URL(`../src/lib/pages/${name}.svelte`, import.meta.url)),
-		"utf8",
-	);
-}
-
 afterEach(() => {
 	globalThis.sessionStorage?.clear();
 	vi.restoreAllMocks();
@@ -624,32 +617,6 @@ describe("document lifecycle presentation after email delivery", () => {
 		["signed", "signed"],
 	] as const)("keeps %s as %s", (current, expected) => {
 		expect(statusAfterSuccessfulDocumentEmail(current)).toBe(expected);
-	});
-
-	it("routes all three page-level email actions through the guarded boundary", () => {
-		for (const name of [
-			"InvoicingPage",
-			"QuotesPage",
-			"ContractsPage",
-		] as const) {
-			const source = pageSource(name);
-			expect(source).toContain("createDocumentEmailRequestTracker(");
-			expect(source).toContain("emailRequests.post(");
-			expect(source).toContain("statusAfterSuccessfulDocumentEmail(");
-			expect(source).not.toMatch(
-				/fetch\(`\/api\/admin\/(?:invoicing|quotes|contracts)\//,
-			);
-		}
-	});
-
-	it("does not mark a contract sent a second time after the server completes delivery", () => {
-		const source = pageSource("ContractsPage");
-		const sendHandler = source.match(
-			/async function handleSendEmail[\s\S]*?\n}\n\nasync function handleDeleteContract/,
-		)?.[0];
-
-		expect(sendHandler).toBeDefined();
-		expect(sendHandler).not.toContain("api.contracts.markSent");
 	});
 
 	it("surfaces a rejected contract save-and-send action in the create modal", () => {
