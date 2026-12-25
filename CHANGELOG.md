@@ -1,5 +1,13 @@
 # @jessepomeroy/admin
 
+## 7.0.2
+
+### Patch Changes
+
+- 78494bf: Adding photos to a portfolio collection no longer downloads every attached photo's record again or blanks their thumbnails. After an upload, the media library is not read again until its picker opens. Hosts need no changes.
+- 1be7dda: Uploading into a client gallery of 50 or more files no longer downloads the whole file list again after every file. The list refreshes at most every 30 seconds during an upload, at once after an edit, and when the upload ends. Hosts need no changes.
+- ff2f239: Stop editors from downloading every attached photo's record again on each keystroke while typing a photo's caption or alt text. The attached-media query now restarts only when files are added, removed or reordered. Hosts need no changes.
+
 ## 7.0.1
 
 ### Patch Changes
