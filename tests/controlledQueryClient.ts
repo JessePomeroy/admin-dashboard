@@ -53,6 +53,11 @@ export function queryClient(onMutation?: (name: string, args: Record<string, unk
 			if (!subscription) throw new Error(`Missing active query: ${name}`);
 			return subscription;
 		},
+		/** The real client keeps a closed query's result only until the server's next message. */
+		forgetClosed() {
+			const active = new Set(subscriptions.filter(entry => entry.active).map(entry => key(entry.name, entry.args)));
+			for (const cached of cache.keys()) if (!active.has(cached)) cache.delete(cached);
+		},
 		emit(subscription: Subscription, value: unknown) {
 			cache.set(key(subscription.name, subscription.args), value);
 			if (value instanceof Error) subscription.error(value);
