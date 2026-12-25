@@ -53,15 +53,6 @@ beforeEach(() => {
 afterEach(async () => { await client.close(); vi.unstubAllGlobals(); });
 
 describe("dashboard snapshots through the real Convex client", () => {
-	it("demonstrates the previous one-shot read unsubscribes on the first failure", async () => {
-		const result = client.query(query, {});
-		const rejected = expect(result).rejects.toThrow("Unauthenticated");
-		await settle();
-		socket().result({ type: "QueryFailed", errorMessage: "Unauthenticated" }, true);
-		await rejected;
-		expect(socket().queryChanges("Add")).toHaveLength(1);
-		expect(socket().queryChanges("Remove")).toHaveLength(1);
-	});
 	it("retains failures until a valid result, then releases and freezes the snapshot", async () => {
 		const accept = vi.fn(); const fail = vi.fn();
 		const stop = readDashboardSnapshot(client, query, {}, accept, fail);

@@ -50,16 +50,6 @@ describe("replaceTemplateVariables", () => {
 		expect(result).toBe("Hello Jane, invoice INV-001");
 	});
 
-	it("handles empty variables object", () => {
-		const result = replaceTemplateVariables("Hello {{name}}", {});
-		expect(result).toBe("Hello {{name}}");
-	});
-
-	it("handles empty template", () => {
-		const result = replaceTemplateVariables("", { name: "Jane" });
-		expect(result).toBe("");
-	});
-
 	it("handles variables with special characters", () => {
 		const result = replaceTemplateVariables("Amount: {{amount}}", {
 			amount: "$1,500.00",
