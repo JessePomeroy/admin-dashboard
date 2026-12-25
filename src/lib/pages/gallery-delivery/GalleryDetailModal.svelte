@@ -14,6 +14,7 @@ import GalleryImageGrid from "./GalleryImageGrid.svelte";
 import type { GalleryUploadController, GalleryUploadSnapshot } from "./galleryUploadController";
 import type { GalleryUploadPolicy } from "../../galleryUploadPolicy";
 import { useGalleryUploadFactory } from "./galleryUploadFactory.svelte";
+import { createGalleryImageList } from "./galleryImageList.svelte";
 
 interface GalleryStorageKeyPage {
 	keys: string[];
@@ -53,17 +54,20 @@ const { api } = config;
 const galleryApi = api.galleryDelivery!;
 const client = useAdminClient();
 
-const imagesQuery = useQuery(galleryApi.getImages, () => ({ galleryId: gallery._id }));
+let uploadBatch = $state.raw<GalleryUploadSnapshot>(untrack(() => uploadController.getSnapshot()));
+$effect(() => uploadController.subscribe((snapshot) => { uploadBatch = snapshot; }));
+const imageList = createGalleryImageList({
+	query: galleryApi.getImages,
+	galleryId: () => gallery._id,
+	uploads: () => uploadBatch,
+});
 const galleryQuery = useQuery(galleryApi.get, () => ({ id: gallery._id }));
-let images = $derived((imagesQuery.data ?? []) as GalleryImage[]);
 let liveGallery = $derived(galleryQuery.data ?? gallery);
 
 let tab = $state<"images" | "settings" | "proofs">(untrack(() => gallery.proofSubmissionId && galleryApi.listProofs && galleryApi.getProofImages && galleryApi.reopenProof ? "proofs" : "images"));
 let saving = $state(false);
 let deleting = $state(false);
 let copyText = $state("copy link");
-let uploadBatch = $state<GalleryUploadSnapshot>(untrack(() => uploadController.getSnapshot()));
-$effect(() => uploadController.subscribe((snapshot) => { uploadBatch = snapshot; }));
 let headerStats = $derived(
 	uploadBatch && uploadBatch.totalCount > 0
 		? `${uploadBatch.completedCount}/${uploadBatch.totalCount} uploaded — ${formatBytes(uploadBatch.totalSizeBytes)}`
@@ -121,6 +125,8 @@ async function deleteGalleryFiles(r2Keys: string[]): Promise<void> {
 
 async function loadGalleryFileKeys(): Promise<string[]> {
 	if (!galleryApi.listImageStorageKeys) {
+		// Read the list now: the one on screen can be behind a batch that just stopped.
+		const images = (await client.query(galleryApi.getImages, { galleryId: toId(gallery._id) })) as GalleryImage[];
 		return images.map((image) => image.r2Key);
 	}
 
@@ -262,11 +268,11 @@ async function handleShare() {
 					{adminSession}
 				/>
 				<GalleryImageGrid
-					{images}
+					images={imageList.images}
 					galleryId={gallery._id as string}
 					coverImageKey={liveGallery.coverImageKey}
 					knownImageCount={liveGallery.imageCount}
-					onchange={() => {}}
+					onchange={imageList.edited}
 				/>
 			</div>
 		{:else if tab === "proofs"}

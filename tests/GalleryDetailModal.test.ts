@@ -61,7 +61,7 @@ const mocks = vi.hoisted(() => {
 			downloadCount: 0,
 		},
 	];
-	return { mutation, action, query, gallery, images };
+	return { mutation, action, query, gallery, images, pagesKeys: true };
 });
 
 vi.mock("convex-svelte", () => ({
@@ -94,7 +94,7 @@ vi.mock("../src/lib/config", () => ({
 				removeImage: { name: "galleryDelivery:removeImage" },
 				reorderImages: { name: "galleryDelivery:reorderImages" },
 				addImage: { name: "galleryDelivery:addImage" },
-				listImageStorageKeys: { name: "galleryDelivery:listImageStorageKeys" },
+				listImageStorageKeys: mocks.pagesKeys ? { name: "galleryDelivery:listImageStorageKeys" } : undefined,
 			},
 			portal: {
 				createToken: { name: "portal:createToken" },
@@ -159,6 +159,7 @@ describe("GalleryDetailModal", () => {
 		mocks.action.mockClear();
 		mocks.query.mockClear();
 		mocks.gallery.passwordProtected = false;
+		mocks.pagesKeys = true;
 		mocks.query.mockResolvedValue({
 			keys: [
 				"site.example/gallery-1/original/one.jpg",
@@ -272,6 +273,23 @@ describe("GalleryDetailModal", () => {
 		});
 		expect(onclose).toHaveBeenCalledTimes(1);
 
+		unmount(component);
+	});
+
+	it("reads the file list again before deleting when the host has no key pages", async () => {
+		mocks.pagesKeys = false;
+		const justUploaded = { ...mocks.images[0], _id: "image-3", r2Key: "site.example/gallery-1/original/just-uploaded.jpg" };
+		mocks.query.mockResolvedValue([...mocks.images, justUploaded] as never);
+		const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+		vi.stubGlobal("fetch", fetchMock);
+		const component = mountModal();
+		await openSettingsTab();
+		getButton("delete gallery").click();
+		await vi.waitFor(() => expect(mocks.mutation).toHaveBeenCalledWith({ name: "galleryDelivery:remove" }, { id: "gallery-1" }));
+		expect(mocks.query).toHaveBeenCalledExactlyOnceWith({ name: "galleryDelivery:getImages" }, { galleryId: "gallery-1" });
+		expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/admin/galleries/bulk-delete", expect.objectContaining({
+			body: JSON.stringify({ keys: [...mocks.images, justUploaded].map((image) => image.r2Key) }),
+		}));
 		unmount(component);
 	});
 
