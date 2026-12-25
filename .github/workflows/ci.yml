@@ -9,35 +9,32 @@ on:
 permissions:
   contents: read
 
+# Container steps otherwise run under dash; the scripts use bash syntax.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     runs-on: ubuntu-24.04
-    container:
-      image: mcr.microsoft.com/playwright:v1.59.1-noble@sha256:b0ab6f3cb99aa7803adbc14d9027ec1785fc6e433b97e134e0f8fe61683b6b53
-    # Container steps otherwise run under dash; the scripts use bash syntax.
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - &checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The container runs as root against a runner-owned checkout; git refuses
-      # that workspace unless it is trusted for this job's HOME.
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - &node
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: "24.22.1"
           registry-url: "https://npm.pkg.github.com"
           package-manager-cache: false
           token: ""
-      - run: corepack enable
-      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      # The container supplies browsers and their system libraries, so no apt
-      # mirror is contacted. Bump the image tag and digest with Playwright.
-      - name: Match the Playwright package to the container browsers
-        run: test "$(node -p "require('playwright/package.json').version")" = "1.59.1"
+      - &corepack
+        run: corepack enable
+      - &install
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
       - name: Require a changeset for public package changes
         if: github.event_name == 'pull_request'
         env:
@@ -60,6 +57,29 @@ jobs:
           fi
       - run: corepack pnpm lint
       - run: corepack pnpm check
-      - run: corepack pnpm test
       - run: corepack pnpm build
       - run: corepack pnpm check:server-entrypoints
+
+  test:
+    name: test ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    container:
+      image: mcr.microsoft.com/playwright:v1.59.1-noble@sha256:b0ab6f3cb99aa7803adbc14d9027ec1785fc6e433b97e134e0f8fe61683b6b53
+    steps:
+      - *checkout
+      # The container runs as root against a runner-owned checkout; git refuses
+      # that workspace unless it is trusted for this job's HOME.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - *node
+      - *corepack
+      - *install
+      # The container supplies browsers and their system libraries, so no apt
+      # mirror is contacted. Bump the image tag and digest with Playwright.
+      - name: Match the Playwright package to the container browsers
+        run: test "$(node -p "require('playwright/package.json').version")" = "1.59.1"
+      - run: corepack pnpm test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
