@@ -25,10 +25,10 @@ afterEach(async () => {
 	document.body.replaceChildren();
 });
 
-async function render(includeAttachments = false) {
+async function render(includeAttachments = false, pausesLibrary = false) {
 	const queries = queryClient();
 	const choose = vi.fn();
-	component = mount(Harness, { target: document.body, props: { client: queries.client, includeAttachments, onChoose: choose } });
+	component = mount(Harness, { target: document.body, props: { client: queries.client, includeAttachments, pausesLibrary, onChoose: choose } });
 	await tick();
 	const media: ReturnType<typeof createEditorMedia> = component.media;
 	return { queries, choose, media };
@@ -156,6 +156,105 @@ describe("editor media page navigation", () => {
 		expect(media.byId.has("attached")).toBe(true);
 		component!.setReferences(["replacement", "replacement"]); await tick();
 		expect(queries.latest("media:placed").args.ids).toEqual(["replacement"]);
+	});
+
+	it("keeps one attachment subscription while form edits leave the attached files alone", async () => {
+		const { queries, media } = await render();
+		const placed = () => queries.subscriptions.filter(entry => entry.name === "media:placed");
+		component!.setReferences(["first", "second"]); await tick();
+		queries.emit(queries.latest("media:placed"), [asset("first"), asset("second")]); await tick();
+		const settled = placed().length;
+		// Typing a caption replaces the photo list, so the editor hands over a new, equal array.
+		for (let key = 0; key < 20; key++) {
+			component!.setReferences(["first", "second"]); await tick();
+			expect([...media.byId.keys()]).toEqual(expect.arrayContaining(["first", "second"]));
+		}
+		expect(placed()).toHaveLength(settled);
+		expect(placed().filter(entry => entry.active)).toHaveLength(1);
+
+		// Adding, reordering and removing files still ask for the new list.
+		for (const ids of [["first", "second", "third"], ["third", "first", "second"], []]) {
+			component!.setReferences(ids); await tick();
+			expect(queries.latest("media:placed").args).toEqual({ siteUrl: "example.test", ids });
+			expect(placed().filter(entry => entry.active)).toHaveLength(1);
+		}
+		expect(placed()).toHaveLength(settled + 3);
+	});
+
+	it("attaches files whose records are in hand without reloading the others", async () => {
+		const { queries, media } = await render();
+		const placed = () => queries.subscriptions.filter(entry => entry.name === "media:placed");
+		component!.setReferences(["first", "second"]); await tick();
+		queries.emit(queries.latest("media:placed"), [asset("first"), asset("second")]); await tick();
+		const settled = placed().length;
+		const attached = ["first", "second"];
+		for (const id of ["new-1", "new-2", "new-3"]) {
+			media.addUpload(asset(id));
+			attached.push(id);
+			component!.setReferences([...attached]); await tick();
+			expect([...media.byId.keys()]).toEqual(expect.arrayContaining(attached));
+		}
+		expect(placed()).toHaveLength(settled);
+
+		// A file that is already attached stays on the live query, so its status still updates.
+		media.addUpload(asset("first")); await tick();
+		expect(placed()).toHaveLength(settled);
+		queries.emit(queries.latest("media:placed"), [asset("first", "deleting"), asset("second")]); await tick();
+		expect(media.byId.get("first")?.status).toBe("deleting");
+
+		// Starting over asks for everything that is attached.
+		media.resetUploads(); await tick();
+		expect(queries.latest("media:placed").args.ids).toEqual(attached);
+	});
+
+	it("keeps thumbnails while a changed list loads, and still reports a failure", async () => {
+		const { queries, media } = await render();
+		component!.setReferences(["first", "second", "third"]); await tick();
+		queries.emit(queries.latest("media:placed"), [asset("first"), asset("second"), asset("third")]); await tick();
+		component!.setReferences(["first", "third"]); await tick();
+		expect(queries.latest("media:placed").args.ids).toEqual(["first", "third"]);
+		expect([...media.byId.keys()]).toEqual(expect.arrayContaining(["first", "third"]));
+		queries.emit(queries.latest("media:placed"), [asset("first"), asset("third")]); await tick();
+		expect([...media.byId.keys()]).toEqual(["first", "third"]);
+		component!.setReferences(["first", "third", "unknown"]); await tick();
+		queries.emit(queries.latest("media:placed"), new Error("Media asset not found")); await tick();
+		expect(media.error?.message).toBe("Media asset not found");
+	});
+
+	it("pauses the library after an upload until the picker opens, and keeps its page", async () => {
+		const { queries, media, choose } = await render(false, true);
+		const live = () => queries.subscriptions.filter(entry => entry.name === "media:list" && entry.active);
+		queries.emit(queries.latest("media:list"), page([asset("newest")], "older-cursor")); await tick();
+		button("next").click(); await tick();
+		queries.emit(queries.latest("media:list"), page([asset("older")])); await tick();
+		button("add").click(); await tick();
+		expect(choose).toHaveBeenCalledExactlyOnceWith(asset("older"));
+
+		// Choosing from the library does not change it, so it stays loaded for the next choice.
+		media.addUpload(asset("older"));
+		component!.setOpen(false); await tick();
+		expect(live()).toHaveLength(1);
+		component!.setOpen(true); await tick();
+		expect(document.body.textContent).toContain("older.jpg");
+		component!.setOpen(false); await tick();
+
+		media.addUpload(asset("uploaded")); await tick();
+		expect(live()).toHaveLength(0);
+		expect(media.byId.has("uploaded")).toBe(true);
+		component!.setOpen(true); await tick();
+		expect(live()).toHaveLength(1);
+		expect(live()[0].args.paginationOpts?.cursor).toBe("older-cursor");
+		expect(media.pagination!.pageNumber).toBe(2);
+		queries.emit(live()[0], page([asset("older")])); await tick();
+		component!.setOpen(false); await tick();
+		expect(live()).toHaveLength(1);
+	});
+
+	it("keeps reading the library when no other query supplies thumbnails or no picker state is given", async () => {
+		const { queries, media } = await render();
+		component!.setOpen(false); await tick();
+		media.addUpload(asset("uploaded")); await tick();
+		expect(queries.subscriptions.filter(entry => entry.name === "media:list" && entry.active)).toHaveLength(1);
 	});
 
 	it("keeps keyboard focus inside the picker when paging disables the focused control", async () => {

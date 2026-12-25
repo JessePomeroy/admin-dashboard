@@ -98,6 +98,7 @@ let editorError = $derived(editorQuery.error);
 const media = createEditorMedia({
 	siteUrl: config.siteUrl, list: listMediaAssets, placed: getPlacedMediaAssets,
 	references: () => form.placements.map(placement => placement.assetId),
+	pickerOpen: () => pickerOpen,
 });
 let selectedAssetIds = $derived(new Set(form.placements.map((placement) => placement.assetId)));
 let currentJson = $derived(serializePortfolioGalleryDraft(form));
@@ -433,13 +434,9 @@ async function preview() {
 
 function addAsset(asset: PortfolioMediaAsset) {
 	if (selectedAssetIds.has(asset._id)) return;
+	media.addUpload(asset);
 	form.placements = [...form.placements, newPortfolioPlacement(asset)];
 	pickerOpen = false;
-}
-
-function addUploadedAsset(asset: PortfolioMediaAsset) {
-	media.addUpload(asset);
-	addAsset(asset);
 }
 
 function generateSlug() {
@@ -512,7 +509,7 @@ function reloadServerDraft() {
 			uploadEndpoint={portfolioConfig.uploadEndpoint}
 			onChange={(placements) => (form.placements = placements)}
 			onChooseMedia={() => (pickerOpen = true)}
-			onUploadReady={addUploadedAsset}
+			onUploadReady={addAsset}
 		/>
 
 		{#if removePortfolioGallery}
