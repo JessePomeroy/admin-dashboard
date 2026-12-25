@@ -5,6 +5,9 @@ import { getAdminConfig } from "../../config";
 import type { Client, Inquiry } from "../../types";
 
 let { id, onchange }: { id: string; onchange: (inquiry: Inquiry) => void } = $props();
+// The parent replaces its inquiry object on every list update and `onchange`.
+// Compare ids by value, or each load triggers the next one without end.
+const inquiryId = $derived(id);
 const config = getAdminConfig();
 const api = config.api.inquiries;
 const client = useAdminClient();
@@ -21,12 +24,12 @@ let options = $state<PaginationResult<Pick<Client, "_id" | "name" | "email">> | 
 let optionsError = $state(false);
 
 $effect(() => {
-	const inquiryId = id;
+	const args = { id: inquiryId };
 	version;
 	let active = true;
 	workflow = null;
 	error = "";
-	void client.query(api.getWorkflow!, { id: inquiryId }).then((result) => {
+	void client.query(api.getWorkflow!, args).then((result) => {
 		if (!active) return;
 		if (result.inquiry.siteUrl !== config.siteUrl) throw new Error("Inquiry is not in this site");
 		workflow = result;
@@ -38,7 +41,7 @@ $effect(() => {
 });
 
 $effect(() => {
-	const args = { id, paginationOpts: { cursor: cursors[cursors.length - 1], numItems: 25 } };
+	const args = { id: inquiryId, paginationOpts: { cursor: cursors[cursors.length - 1], numItems: 25 } };
 	let active = true;
 	options = null;
 	optionsError = false;
