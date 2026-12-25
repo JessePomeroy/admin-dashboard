@@ -64,7 +64,7 @@ const controlledFetch = vi.fn(async (
 	if (url === "/api/admin/galleries/presign") {
 		if (presignFailuresRemaining > 0) {
 			presignFailuresRemaining -= 1;
-			throw new TypeError("temporary presign failure");
+			return new Response("temporary presign failure", { status: 500 });
 		}
 		const { filename } = JSON.parse(String(init?.body));
 		return Response.json({

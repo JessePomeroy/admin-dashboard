@@ -9,6 +9,10 @@ import type { GalleryStoragePort, GalleryUploadSession } from "./galleryStorageP
 
 const DEFAULT_MAX_CONCURRENT = 3;
 const DEFAULT_UPLOAD_SESSION_REFRESH_BUFFER_MS = 60_000;
+const FIRST_RETRY_WAIT_MS = 500;
+const MAX_RETRY_WAIT_MS = 15_000;
+// Lost connections a photo may hit while the server is otherwise reachable.
+const MAX_CONNECTION_FAILURES = 5;
 
 export interface GalleryUploadBatchSummary {
 	totalCount: number;
@@ -42,6 +46,7 @@ export interface GalleryUploadFile {
 	deleteRequested?: boolean;
 	registrationStarted?: boolean;
 	checkpointId?: string;
+	connectionFailures?: number;
 }
 
 export interface GalleryUploadSnapshot extends GalleryUploadBatchSummary {
@@ -49,6 +54,7 @@ export interface GalleryUploadSnapshot extends GalleryUploadBatchSummary {
 	selectedFileIds: string[];
 	deletingSelected: boolean;
 	paused: boolean;
+	waitingToRetry: boolean;
 	visibleCompletedCount: number;
 	retryableErrorCount: number;
 	selectableCount: number;
@@ -115,6 +121,14 @@ function throwIfCanceled(signal: AbortSignal): void {
 	if (signal.aborted) throw new Error("Request canceled");
 }
 
+// Browsers report a lost connection as a TypeError from fetch.
+function isConnectionFailure(error: unknown): boolean {
+	return (
+		error instanceof TypeError ||
+		(error instanceof Error && error.message.startsWith("Request timed out"))
+	);
+}
+
 export function createGalleryUploadController(
 	options: GalleryUploadControllerOptions,
 ): GalleryUploadController {
@@ -138,6 +152,8 @@ export function createGalleryUploadController(
 	let disposed = false;
 	let deletion: Promise<void> | undefined;
 	let disposal: Promise<void> | undefined;
+	let retryTimer: ReturnType<typeof setTimeout> | undefined;
+	let retryWaitMs = FIRST_RETRY_WAIT_MS;
 
 	const maxConcurrent = options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT;
 	const uploadSessionRefreshBufferMs =
@@ -169,6 +185,7 @@ export function createGalleryUploadController(
 			selectedFileIds: [...selectedFileIds],
 			deletingSelected,
 			paused,
+			waitingToRetry: retryTimer !== undefined,
 			visibleCompletedCount,
 			totalCount: batchTotalCount,
 			completedCount,
@@ -296,6 +313,7 @@ export function createGalleryUploadController(
 	async function uploadOne(next: GalleryUploadFile): Promise<void> {
 		next.status = "uploading";
 		next.controller = new AbortController();
+		let reachedServer = false;
 		emitChange();
 
 		try {
@@ -319,6 +337,7 @@ export function createGalleryUploadController(
 					uploadSessionToken,
 					signal,
 				});
+				reachedServer = true;
 				throwIfCanceled(signal);
 				next.r2Key = r2Key;
 				next.progress = 30;
@@ -360,6 +379,7 @@ export function createGalleryUploadController(
 				const uploadSessionToken = await ensureUploadSession();
 				await options.storage.process({ r2Key, uploadSessionToken, signal });
 				next.variantsProcessed = true;
+				reachedServer = true;
 			}
 			throwIfCanceled(signal);
 
@@ -375,6 +395,7 @@ export function createGalleryUploadController(
 
 			next.status = "done";
 			next.progress = 100;
+			stopWaitingToRetry();
 			emitChange();
 			options.onupload?.();
 		} catch (err) {
@@ -393,10 +414,15 @@ export function createGalleryUploadController(
 					next.status = "error";
 					next.error = cleanupError instanceof Error ? cleanupError.message : "Cleanup failed";
 				}
+			} else if (canRetryConnection(next, err, reachedServer)) {
+				next.status = "pending";
+				next.progress = next.originalUploaded ? 70 : 0;
+				waitToRetry();
 			} else {
 				next.status = "error";
 				next.error = message === "Request canceled" ? "Canceled" : message;
 				next.retryable = message === "Request canceled" ? false : next.retryable;
+				if (message !== "Request canceled") waitToRetry();
 			}
 			next.pauseRequested = undefined;
 			emitChange();
@@ -405,8 +431,33 @@ export function createGalleryUploadController(
 		}
 	}
 
+	// A photo that never reaches the server says nothing about the photo, so it
+	// keeps its place for as long as the connection is down.
+	function canRetryConnection(file: GalleryUploadFile, error: unknown, reachedServer: boolean) {
+		if (!isConnectionFailure(error) || file.deleting || file.deleteRequested) return false;
+		if (reachedServer) file.connectionFailures = (file.connectionFailures ?? 0) + 1;
+		return (file.connectionFailures ?? 0) < MAX_CONNECTION_FAILURES;
+	}
+
+	// Hold back the photos still waiting, or one short outage fails all of them.
+	function waitToRetry(): void {
+		if (retryTimer !== undefined || paused || disposed) return;
+		retryTimer = setTimeout(() => {
+			retryTimer = undefined;
+			emitChange();
+			processQueue();
+		}, retryWaitMs);
+		retryWaitMs = Math.min(retryWaitMs * 2, MAX_RETRY_WAIT_MS);
+	}
+
+	function stopWaitingToRetry(): void {
+		clearTimeout(retryTimer);
+		retryTimer = undefined;
+		retryWaitMs = FIRST_RETRY_WAIT_MS;
+	}
+
 	function processQueue(): void {
-		if (paused || disposed) return;
+		if (paused || disposed || retryTimer !== undefined) return;
 		while (true) {
 			const uploading = files.filter(
 				(file) => file.status === "uploading" || file.status === "processing",
@@ -430,6 +481,7 @@ export function createGalleryUploadController(
 	function pauseUploads(): void {
 		if (paused) return;
 		paused = true;
+		stopWaitingToRetry();
 		for (const file of files) {
 			if (file.status !== "uploading" && file.status !== "processing") continue;
 			file.pauseRequested = true;
@@ -461,6 +513,8 @@ export function createGalleryUploadController(
 		target.retryable = undefined;
 		target.pauseRequested = undefined;
 		target.controller = undefined;
+		target.connectionFailures = undefined;
+		stopWaitingToRetry();
 		emitChange();
 		processQueue();
 	}
@@ -476,9 +530,11 @@ export function createGalleryUploadController(
 			file.retryable = undefined;
 			file.pauseRequested = undefined;
 			file.controller = undefined;
+			file.connectionFailures = undefined;
 			changed = true;
 		}
 		if (!changed) return;
+		stopWaitingToRetry();
 		emitChange();
 		processQueue();
 	}
@@ -596,6 +652,7 @@ export function createGalleryUploadController(
 
 	async function cancelPendingUploads(): Promise<void> {
 		paused = true;
+		stopWaitingToRetry();
 		for (const file of files) {
 			if (file.status === "done") continue;
 			file.deleteRequested = true;

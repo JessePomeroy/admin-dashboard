@@ -151,7 +151,7 @@ const statusLabels: Record<string, string> = {
 			<p>uploads continue while this page is open</p>
 			{#each visibleQueues as queue (queue.gallery._id)}
 				<div class="queue-row">
-					<span>{queue.gallery.name} · {queue.snapshot.completedCount}/{queue.snapshot.totalCount} uploaded{queue.snapshot.hasErrors ? " · needs attention" : queue.snapshot.paused ? " · paused" : ""}</span>
+					<span>{queue.gallery.name} · {queue.snapshot.completedCount}/{queue.snapshot.totalCount} uploaded{queue.snapshot.hasErrors ? " · needs attention" : queue.snapshot.paused ? " · paused" : queue.snapshot.waitingToRetry ? " · trying again" : ""}</span>
 					<button class="action-btn" onclick={() => openGallery(queue.gallery)}>view uploads</button>
 					{#if queue.snapshot.files.some((file) => file.status !== "done")}
 						<button class="action-btn" disabled={queue.snapshot.deletingSelected} onclick={() => {

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GalleryStoragePort } from "../src/lib/pages/gallery-delivery/galleryStoragePort";
 import {
 	createGalleryUploadController,
@@ -713,5 +713,144 @@ describe("durable upload checkpoints", () => {
 		expect(journal.markDeleting.mock.invocationCallOrder[0]).toBeLessThan(
 			vi.mocked(storage.delete).mock.invocationCallOrder[0],
 		);
+	});
+});
+
+describe("uploads that lose their connection", () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => vi.useRealTimers());
+
+	const names = (count: number) =>
+		Array.from({ length: count }, (_, index) => file(`photo-${index}.jpg`));
+	const statuses = (snapshot: GalleryUploadSnapshot) => snapshot.files.map((upload) => upload.status);
+
+	it("finishes every photo by itself after the connection comes back", async () => {
+		let online = true;
+		const request = async () => {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			if (!online) throw new TypeError("Failed to fetch");
+		};
+		const storage = createStorage({
+			presign: vi.fn(async (input) => {
+				await request();
+				return { r2Key: `site/gallery/original/${input.filename}`, uploadUrl: "/upload" };
+			}),
+			uploadFile: vi.fn(request),
+			process: vi.fn(request),
+			delete: vi.fn(request),
+		});
+		const { controller, addImage } = createController({ storage });
+		controller.addFiles(names(200));
+		await vi.advanceTimersByTimeAsync(200);
+		const doneBefore = controller.getSnapshot().completedCount;
+		expect(doneBefore).toBeGreaterThan(0);
+
+		online = false;
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		const during = controller.getSnapshot();
+		expect(during).toMatchObject({ hasErrors: false, completedCount: doneBefore });
+		expect(during.waitingToRetry).toBe(true);
+		// Three photos try again about every fifteen seconds; the rest are untouched.
+		expect(vi.mocked(storage.presign).mock.calls.length).toBeLessThan(doneBefore + 150);
+
+		online = true;
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(controller.getSnapshot()).toMatchObject({
+			completedCount: 200,
+			hasErrors: false,
+			waitingToRetry: false,
+		});
+		expect(new Set(addImage.mock.calls.map(([input]) => input.filename)).size).toBe(200);
+		expect(addImage).toHaveBeenCalledTimes(200);
+	});
+
+	it("does not run through the queue while saves are refused", async () => {
+		const addImage = vi.fn(async (_input: { filename: string }) => {
+			throw new Error("Unauthorized");
+		});
+		const { controller } = createController({ addImage });
+		controller.addFiles(names(200));
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(controller.getSnapshot().retryableErrorCount).toBeLessThanOrEqual(9);
+		expect(statuses(controller.getSnapshot()).filter((status) => status === "pending").length)
+			.toBeGreaterThanOrEqual(191);
+
+		addImage.mockResolvedValue("image");
+		await vi.advanceTimersByTimeAsync(5_000);
+		controller.retryAllUploads();
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(controller.getSnapshot()).toMatchObject({ completedCount: 200, hasErrors: false });
+	});
+
+	it("gives up on one photo that keeps failing and still uploads the others", async () => {
+		const storage = createStorage({
+			uploadFile: vi.fn(async ({ r2Key }) => {
+				if (r2Key.endsWith("photo-0.jpg")) throw new TypeError("Failed to fetch");
+			}),
+		});
+		const { controller } = createController({ storage });
+		controller.addFiles(names(20));
+		await vi.advanceTimersByTimeAsync(60_000);
+		const snapshot = controller.getSnapshot();
+		expect(snapshot.completedCount).toBe(19);
+		expect(snapshot.files[0]).toMatchObject({ status: "error", error: "Failed to fetch" });
+		expect(snapshot.retryableErrorCount).toBe(1);
+		expect(snapshot.waitingToRetry).toBe(false);
+	});
+
+	it("retries the last photo without waiting for another one to succeed", async () => {
+		const storage = createStorage({
+			uploadFile: vi.fn(async () => {
+				throw new TypeError("Failed to fetch");
+			}),
+		});
+		const { controller } = createController({ storage });
+		controller.addFiles(names(1));
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(storage.uploadFile).toHaveBeenCalledTimes(5);
+		expect(controller.getSnapshot().files[0].status).toBe("error");
+	});
+
+	it("stops retrying when paused, and goes again at once when resumed", async () => {
+		const storage = createStorage({
+			presign: vi.fn(async () => {
+				throw new TypeError("Failed to fetch");
+			}),
+		});
+		const { controller } = createController({ storage });
+		controller.addFiles(names(5));
+		await vi.advanceTimersByTimeAsync(5_000);
+		controller.pauseUploads();
+		const calls = vi.mocked(storage.presign).mock.calls.length;
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(storage.presign).toHaveBeenCalledTimes(calls);
+		expect(controller.getSnapshot()).toMatchObject({ paused: true, waitingToRetry: false });
+
+		vi.mocked(storage.presign).mockImplementation(async (input) => ({
+			r2Key: `site/gallery/original/${input.filename}`,
+			uploadUrl: "/upload",
+		}));
+		controller.resumeUploads();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(controller.getSnapshot().completedCount).toBe(5);
+	});
+
+	it("does not start again after leaving or deleting during the wait", async () => {
+		for (const leave of ["dispose", "deleteSelectedFiles"] as const) {
+			const storage = createStorage({
+				presign: vi.fn(async () => {
+					throw new TypeError("Failed to fetch");
+				}),
+			});
+			const { controller } = createController({ storage });
+			controller.addFiles(names(3));
+			await vi.advanceTimersByTimeAsync(5_000);
+			if (leave === "deleteSelectedFiles") controller.toggleSelectAll();
+			await controller[leave]();
+			const calls = vi.mocked(storage.presign).mock.calls.length;
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(storage.presign).toHaveBeenCalledTimes(calls);
+			expect(controller.getSnapshot().files).toEqual([]);
+		}
 	});
 });
