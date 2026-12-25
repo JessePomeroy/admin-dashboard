@@ -1,5 +1,13 @@
 # @jessepomeroy/admin
 
+## 7.0.1
+
+### Patch Changes
+
+- d8181b2: Stop the open inquiry from freezing the browser tab after its status changes or when it is opened from a link. Unsaved follow-up notes also survive when the inquiry list updates in the background. Hosts need no changes.
+- 9f00e75: Delivery uploads now continue by themselves after a lost connection, instead of failing every photo still waiting.
+- 15accc1: Stop the blog editor from downloading every linked photo's record again on each key typed in a post. The linked-photo query now restarts only when photos are added, removed or reordered. Hosts need no changes.
+
 ## 7.0.0
 
 ### Major Changes
