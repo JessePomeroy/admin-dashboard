@@ -212,8 +212,12 @@ describe("createGalleryStoragePort", () => {
 		const lost = () => new TypeError("Failed to fetch");
 
 		/** Answers like the Worker, unless `fail` throws or returns a response of its own. */
-		function startUpload(fail: (action: string, partNumber: number) => Response | undefined) {
+		function startUpload(
+			fail: (action: string, partNumber: number) => Response | undefined,
+			part = new Blob(["part"]),
+		) {
 			const actions: string[] = [];
+			const connection: boolean[] = [];
 			const controller = new AbortController();
 			const port = createGalleryStoragePort({
 				fetch: async (input) => {
@@ -226,27 +230,31 @@ describe("createGalleryStoragePort", () => {
 				galleryWorkerUrl: "https://gallery-worker.example",
 			});
 			const upload = port.uploadFile({
-				file: { size: 60 * 1024 * 1024, slice: () => new Blob(["part"]) } as unknown as Blob,
+				file: { size: 60 * 1024 * 1024, slice: () => part } as unknown as Blob,
 				r2Key: "angelsrest.online/gallery-1/original/film.mov",
 				uploadUrl: "/upload/put?key=film",
 				uploadToken: "worker-upload-token",
 				contentType: "video/quicktime",
 				uploadSessionToken: "session-token",
 				signal: controller.signal,
+				onconnectionchange: (connected) => connection.push(connected),
 			});
 			let result = "uploading";
 			upload.then(() => { result = "done"; }, (error: Error) => { result = error.message; });
-			return { actions, controller, result: () => result, upload };
+			return { actions, connection, controller, result: () => result, upload };
 		}
 
 		it("sends only the interrupted part again, even after ten minutes", async () => {
 			const back = Date.now() + 10 * 60_000;
-			const { actions, result } = startUpload((action, partNumber) => {
+			const { actions, connection, result } = startUpload((action, partNumber) => {
 				if (action === "part" && partNumber === 3 && Date.now() < back) throw lost();
 				return undefined;
 			});
 
-			await vi.advanceTimersByTimeAsync(11 * 60_000);
+			await vi.advanceTimersByTimeAsync(5 * 60_000);
+			expect(connection).toEqual([false]);
+			await vi.advanceTimersByTimeAsync(6 * 60_000);
+			expect(connection).toEqual([false, true]);
 
 			expect(result()).toBe("done");
 			expect(actions.filter((action) => action !== "part 3")).toEqual(["create", "part 1", "part 2", "complete"]);
@@ -264,6 +272,56 @@ describe("createGalleryStoragePort", () => {
 			expect(result()).toBe("done");
 			expect(actions).not.toContain("abort");
 			expect(actions.filter((action) => action === "create")).toHaveLength(1);
+		});
+
+		it("accepts a file that was finished although the answer was lost", async () => {
+			let tries = 0;
+			const { actions, result } = startUpload((action) => {
+				if (action !== "complete") return undefined;
+				if (++tries === 1) throw lost();
+				return textResponse("Upload key already exists", { status: 409 });
+			});
+
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			expect(result()).toBe("done");
+			expect(actions).not.toContain("abort");
+		});
+
+		it("does not accept a file it was refused the first time", async () => {
+			const { actions, result } = startUpload((action) =>
+				action === "complete" ? textResponse("Upload key already exists", { status: 409 }) : undefined);
+
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			expect(result()).toBe("File already exists");
+			expect(actions.filter((action) => action === "complete")).toHaveLength(1);
+		});
+
+		it("lets the queue start again when the permission ran out during the wait", async () => {
+			const back = Date.now() + 10 * 60_000;
+			const { result } = startUpload((action, partNumber) => {
+				if (action === "part" && partNumber === 2 && Date.now() < back) throw lost();
+				return action === "part" && partNumber === 3 ? textResponse("Unauthorized", { status: 401 }) : undefined;
+			});
+
+			await vi.advanceTimersByTimeAsync(11 * 60_000);
+
+			expect(result()).toBe("Failed to fetch");
+		});
+
+		it("says at once when the file itself cannot be read", async () => {
+			const removed = Object.assign(new Blob(["part"]), {
+				slice: () => ({ arrayBuffer: async () => { throw new DOMException("gone", "NotReadableError"); } }),
+			});
+			const { result } = startUpload((action, partNumber) => {
+				if (action === "part" && partNumber === 2) throw lost();
+				return undefined;
+			}, removed);
+
+			await vi.advanceTimersByTimeAsync(2_000);
+
+			expect(result()).toBe("The file could not be read. Check that its card or drive is connected.");
 		});
 
 		it("gives up after about 15 minutes and lets the queue start the file again", async () => {
