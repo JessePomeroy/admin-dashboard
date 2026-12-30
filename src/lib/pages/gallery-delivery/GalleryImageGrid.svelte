@@ -1,4 +1,5 @@
 <script lang="ts">
+import { untrack } from "svelte";
 import { useAdminClient } from "../../adminClient";
 import { getAdminConfig } from "../../config";
 import { toId } from "../../utils";
@@ -24,14 +25,34 @@ const { api } = config;
 const galleryApi = api.galleryDelivery!;
 const client = useAdminClient();
 
-// Local copy for drag-and-drop reordering
+// Drawing thousands of files at once freezes the page. The rest follows while scrolling.
+const FILES_PER_STEP = 120;
+let drawn = $state(FILES_PER_STEP);
+
+// Local copy of the files drawn so far, for drag-and-drop reordering
 let items = $state<(GalleryImage & { id: string })[]>([]);
 let deletingId = $state<string | null>(null);
 
+const withDragId = (img: GalleryImage) => ({ ...img, id: img._id as string });
+
 // Sync from props whenever images change
 $effect(() => {
-	items = images.map((img) => ({ ...img, id: img._id as string }));
+	items = images.slice(0, untrack(() => drawn)).map(withDragId);
 });
+
+// Added at the end, so that a file being dragged keeps its place.
+function drawMore() {
+	items = [...items, ...images.slice(drawn, drawn + FILES_PER_STEP).map(withDragId)];
+	drawn += FILES_PER_STEP;
+}
+
+function whenNear(end: HTMLElement) {
+	const observer = new IntersectionObserver((entries) => {
+		if (entries.some((entry) => entry.isIntersecting)) drawMore();
+	});
+	observer.observe(end);
+	return { destroy: () => observer.disconnect() };
+}
 
 function thumbUrl(image: GalleryImage): string {
 	const thumbKey = image.r2Key.replace("/original/", "/thumb/");
@@ -57,8 +78,8 @@ function handleDndConsider(e: CustomEvent<{ items: typeof items }>) {
 async function handleDndFinalize(e: CustomEvent<{ items: typeof items }>) {
 	items = e.detail.items;
 
-	// Save new order to Convex
-	const updates = items.map((item, index) => ({
+	// Save new order to Convex, with the files not drawn yet behind the others
+	const updates = [...items, ...images.slice(drawn)].map((item, index) => ({
 		id: toId(item._id),
 		order: index,
 	}));
@@ -105,40 +126,59 @@ async function handleDelete(image: GalleryImage) {
 			: "no files uploaded yet"}
 	</p>
 {:else}
-	<div
-		class="grid"
-		use:dndzone={{ items, flipDurationMs: 200, type: "gallery-images", dropTargetStyle: { outline: "2px dashed var(--admin-accent)" } }}
-		onconsider={handleDndConsider}
-		onfinalize={handleDndFinalize}
-	>
-		{#each items as image (image.id)}
-			<div class="grid-item" class:is-cover={isCover(image)}>
-				{#if isCover(image)}
-					<span class="cover-badge">cover</span>
-				{/if}
-				{#if canPreview(image)}
-					<img src={thumbUrl(image)} alt={image.filename} loading="lazy" />
-				{:else}
-					<div class="file-tile" aria-label={image.filename}>
-						<span>{fileLabel(image)}</span>
-					</div>
-				{/if}
-				<div class="overlay">
-					<span class="filename">{image.filename}</span>
-					<div class="item-actions">
-						{#if !isCover(image) && canPreview(image)}
-							<button onclick={() => handleSetCover(image)}>set cover</button>
-						{/if}
-						<button class="delete-btn" disabled={deletingId !== null} onclick={() => handleDelete(image)}>{deletingId === image._id ? "deleting..." : "delete"}</button>
+	<div class="files">
+		<div
+			class="grid"
+			use:dndzone={{ items, flipDurationMs: 200, type: "gallery-images", dropTargetStyle: { outline: "2px dashed var(--admin-accent)" } }}
+			onconsider={handleDndConsider}
+			onfinalize={handleDndFinalize}
+		>
+			{#each items as image (image.id)}
+				<div class="grid-item" class:is-cover={isCover(image)}>
+					{#if isCover(image)}
+						<span class="cover-badge">cover</span>
+					{/if}
+					{#if canPreview(image)}
+						<img src={thumbUrl(image)} alt={image.filename} loading="lazy" />
+					{:else}
+						<div class="file-tile" aria-label={image.filename}>
+							<span>{fileLabel(image)}</span>
+						</div>
+					{/if}
+					<div class="overlay">
+						<span class="filename">{image.filename}</span>
+						<div class="item-actions">
+							{#if !isCover(image) && canPreview(image)}
+								<button onclick={() => handleSetCover(image)}>set cover</button>
+							{/if}
+							<button class="delete-btn" disabled={deletingId !== null} onclick={() => handleDelete(image)}>{deletingId === image._id ? "deleting..." : "delete"}</button>
+						</div>
 					</div>
 				</div>
-			</div>
-		{/each}
+			{/each}
+		</div>
+		{#if drawn < images.length}
+			{#key drawn}<div class="near-end" use:whenNear></div>{/key}
+		{/if}
 	</div>
 	<p class="drag-hint">drag to reorder</p>
 {/if}
 
 <style>
+	.files {
+		position: relative;
+	}
+
+	/* Reaches up from the end of the grid, so the next files are drawn before they are needed. */
+	.near-end {
+		position: absolute;
+		bottom: 0;
+		width: 1px;
+		height: min(1200px, 100%);
+		visibility: hidden;
+		pointer-events: none;
+	}
+
 	.grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
