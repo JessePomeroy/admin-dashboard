@@ -915,25 +915,66 @@ describe("uploads while photo processing is busy", () => {
 		const { controller, addImage } = createController({ storage });
 		controller.addFiles(names(60));
 		await vi.advanceTimersByTimeAsync(30_000);
-		expect(controller.getSnapshot()).toMatchObject({ hasErrors: false, waitingToRetry: true });
+		expect(controller.getSnapshot()).toMatchObject({ hasErrors: false, waitingForProcessing: true });
 
-		await vi.advanceTimersByTimeAsync(70_000);
+		await vi.advanceTimersByTimeAsync(80_000);
 		expect(controller.getSnapshot()).toMatchObject({
 			completedCount: 60,
 			hasErrors: false,
-			waitingToRetry: false,
+			waitingForProcessing: false,
 		});
 		expect(storage.uploadFile).toHaveBeenCalledTimes(60);
 		expect(storage.startUploadSession).toHaveBeenCalledTimes(1);
 		expect(addImage).toHaveBeenCalledTimes(60);
 	});
 
+	it("uploads the other photos without waiting for the ones that are refused", async () => {
+		const storage = busyStorage((r2Key) => Number(/\d+/.exec(r2Key)?.[0]) < 30);
+		const { controller } = createController({ storage });
+		controller.addFiles(names(90));
+		await vi.advanceTimersByTimeAsync(31_000);
+		expect(controller.getSnapshot()).toMatchObject({ completedCount: 60, hasErrors: false });
+		expect(storage.uploadFile).toHaveBeenCalledTimes(90);
+	});
+
+	it("keeps every photo of a large batch through a long outage, asking only now and then", async () => {
+		const start = Date.now();
+		const storage = busyStorage(() => Date.now() - start < 10 * 60_000);
+		const { controller } = createController({ storage });
+		controller.addFiles(names(100));
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		expect(controller.getSnapshot()).toMatchObject({ completedCount: 0, hasErrors: false });
+		expect(vi.mocked(storage.process).mock.calls.length).toBeLessThan(250);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(controller.getSnapshot()).toMatchObject({ completedCount: 100, hasErrors: false });
+		expect(storage.uploadFile).toHaveBeenCalledTimes(100);
+	});
+
+	it("does not count the time a laptop sleeps", async () => {
+		let busy = true;
+		const storage = busyStorage(() => busy);
+		const { controller } = createController({ storage });
+		controller.addFiles(names(1));
+		await vi.advanceTimersByTimeAsync(10_000);
+		vi.setSystemTime(Date.now() + 60 * 60_000);
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(controller.getSnapshot()).toMatchObject({ hasErrors: false, waitingForProcessing: true });
+		busy = false;
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(controller.getSnapshot()).toMatchObject({ completedCount: 1, hasErrors: false });
+	});
+
 	it("gives up on photos that can never be processed and uploads the others", async () => {
 		const storage = busyStorage((r2Key) => /photo-[012]\.jpg$/.test(r2Key));
 		const { controller } = createController({ storage });
 		controller.addFiles(names(20));
-		await vi.advanceTimersByTimeAsync(3 * 60_000);
-		expect(controller.getSnapshot()).toMatchObject({ completedCount: 17, retryableErrorCount: 3 });
+		await vi.advanceTimersByTimeAsync(4 * 60_000);
+		expect(controller.getSnapshot()).toMatchObject({
+			completedCount: 17,
+			retryableErrorCount: 3,
+			waitingForProcessing: false,
+		});
+		expect(storage.process).toHaveBeenCalledTimes(17 + 3 * 15);
 
 		const calls = vi.mocked(storage.process).mock.calls.length;
 		await vi.advanceTimersByTimeAsync(10 * 60_000);

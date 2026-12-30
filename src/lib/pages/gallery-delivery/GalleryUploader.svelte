@@ -207,6 +207,8 @@ function formatFileSize(bytes: number): string {
 						<span>— paused</span>
 					{:else if uploadState.waitingToRetry && hasQueuedWork}
 						<span>— upload interrupted, trying again automatically</span>
+					{:else if uploadState.waitingForProcessing}
+						<span>— waiting for photo processing</span>
 					{/if}
 					{#if hasErrors}
 						<span class="error-text">— some failed</span>

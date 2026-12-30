@@ -17,10 +17,10 @@ const FIRST_RETRY_WAIT_MS = 500;
 const MAX_RETRY_WAIT_MS = 15_000;
 // Lost connections a photo may hit while the server is otherwise reachable.
 const MAX_CONNECTION_FAILURES = 5;
-// How long a stored photo waits for busy photo processing. A time limit, not a number of
-// tries: a photo that can never be processed must not hold up the others for long.
-const BUSY_PATIENCE_MS = 2 * 60_000;
-const BUSY_RETRY_WAIT_MS = 2_000;
+// How often photo processing may answer "busy" before a stored photo counts as failed. Counting
+// answers instead of time keeps its place through an outage, a sleeping laptop or lost signal.
+const MAX_BUSY_ANSWERS = 15;
+const FIRST_BUSY_WAIT_MS = 2_000;
 
 export interface GalleryUploadBatchSummary {
 	totalCount: number;
@@ -56,7 +56,7 @@ export interface GalleryUploadFile {
 	checkpointId?: string;
 	connectionFailures?: number;
 	lostConnection?: boolean;
-	busySince?: number;
+	busyAnswers?: number;
 }
 
 export interface GalleryUploadSnapshot extends GalleryUploadBatchSummary {
@@ -65,6 +65,7 @@ export interface GalleryUploadSnapshot extends GalleryUploadBatchSummary {
 	deletingSelected: boolean;
 	paused: boolean;
 	waitingToRetry: boolean;
+	waitingForProcessing: boolean;
 	visibleCompletedCount: number;
 	retryableErrorCount: number;
 	selectableCount: number;
@@ -164,6 +165,8 @@ export function createGalleryUploadController(
 	let disposal: Promise<void> | undefined;
 	let retryTimer: ReturnType<typeof setTimeout> | undefined;
 	let retryWaitMs = FIRST_RETRY_WAIT_MS;
+	let busyTimer: ReturnType<typeof setTimeout> | undefined;
+	let busyWaitMs = FIRST_BUSY_WAIT_MS;
 
 	const maxConcurrent = options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT;
 	const uploadSessionRefreshBufferMs =
@@ -182,6 +185,7 @@ export function createGalleryUploadController(
 		const visibleCompletedCount = files.filter((file) => file.status === "done").length;
 		const completedCount = clearedCompletedCount + visibleCompletedCount;
 		const hasErrors = files.some((file) => file.status === "error");
+		const unfinished = files.filter((file) => file.status !== "done" && file.status !== "error");
 		const retryableErrorCount = files.filter(
 			(file) => file.status === "error" && file.retryable !== false,
 		).length;
@@ -197,10 +201,8 @@ export function createGalleryUploadController(
 			paused,
 			waitingToRetry:
 				retryTimer !== undefined &&
-				files.some(
-					(file) =>
-						file.status === "pending" && (file.lostConnection || file.busySince !== undefined),
-				),
+				files.some((file) => file.status === "pending" && file.lostConnection),
+			waitingForProcessing: unfinished.length > 0 && unfinished.every((file) => file.busyAnswers),
 			visibleCompletedCount,
 			totalCount: batchTotalCount,
 			completedCount,
@@ -418,6 +420,7 @@ export function createGalleryUploadController(
 			next.status = "done";
 			next.progress = 100;
 			stopWaitingToRetry();
+			if (next.busyAnswers) stopWaitingForProcessing();
 			emitChange();
 			options.onupload?.();
 		} catch (err) {
@@ -445,7 +448,7 @@ export function createGalleryUploadController(
 			} else if (canWaitForProcessing(next, err)) {
 				next.status = "pending";
 				next.progress = 70;
-				waitToRetry(BUSY_RETRY_WAIT_MS);
+				waitForProcessing();
 			} else {
 				next.status = "error";
 				next.error = message === "Request canceled" ? "Canceled" : message;
@@ -470,14 +473,29 @@ export function createGalleryUploadController(
 	function canWaitForProcessing(file: GalleryUploadFile, error: unknown) {
 		if (!(error instanceof GalleryProcessingBusyError)) return false;
 		if (file.deleting || file.deleteRequested) return false;
-		file.busySince ??= now();
-		return now() - file.busySince < BUSY_PATIENCE_MS;
+		file.busyAnswers = (file.busyAnswers ?? 0) + 1;
+		return file.busyAnswers < MAX_BUSY_ANSWERS;
+	}
+
+	// Holds back only the photos that were told "busy". The others go on.
+	function waitForProcessing(): void {
+		if (busyTimer !== undefined || paused || disposed) return;
+		busyTimer = setTimeout(() => {
+			busyTimer = undefined;
+			processQueue();
+		}, busyWaitMs);
+		busyWaitMs = Math.min(busyWaitMs * 2, MAX_RETRY_WAIT_MS);
+	}
+
+	function stopWaitingForProcessing(): void {
+		clearTimeout(busyTimer);
+		busyTimer = undefined;
+		busyWaitMs = FIRST_BUSY_WAIT_MS;
 	}
 
 	// Hold back the photos still waiting, or one short outage fails all of them.
-	function waitToRetry(atLeastMs = 0): void {
+	function waitToRetry(): void {
 		if (retryTimer !== undefined || paused || disposed) return;
-		retryWaitMs = Math.max(retryWaitMs, atLeastMs);
 		retryTimer = setTimeout(() => {
 			retryTimer = undefined;
 			emitChange();
@@ -492,6 +510,17 @@ export function createGalleryUploadController(
 		retryWaitMs = FIRST_RETRY_WAIT_MS;
 	}
 
+	/** Photos not yet tried go first, then the one told "busy" the fewest times. */
+	function nextInQueue(): GalleryUploadFile | undefined {
+		let waiting: GalleryUploadFile | undefined;
+		for (const file of files) {
+			if (file.status !== "pending" || file.deleting) continue;
+			if (!file.busyAnswers) return file;
+			if (!waiting?.busyAnswers || file.busyAnswers < waiting.busyAnswers) waiting = file;
+		}
+		return busyTimer === undefined ? waiting : undefined;
+	}
+
 	function processQueue(): void {
 		if (paused || disposed || retryTimer !== undefined) return;
 		while (true) {
@@ -500,7 +529,7 @@ export function createGalleryUploadController(
 			).length;
 			if (uploading >= maxConcurrent) return;
 
-			const next = files.find((file) => file.status === "pending" && !file.deleting);
+			const next = nextInQueue();
 			if (!next) return;
 
 			next.status = "uploading";
@@ -518,6 +547,7 @@ export function createGalleryUploadController(
 		if (paused) return;
 		paused = true;
 		stopWaitingToRetry();
+		stopWaitingForProcessing();
 		for (const file of files) {
 			if (file.status !== "uploading" && file.status !== "processing") continue;
 			file.pauseRequested = true;
@@ -529,7 +559,6 @@ export function createGalleryUploadController(
 	function resumeUploads(): void {
 		if (!paused || disposed) return;
 		paused = false;
-		for (const file of files) file.busySince = undefined;
 		emitChange();
 		processQueue();
 	}
@@ -552,7 +581,7 @@ export function createGalleryUploadController(
 		target.controller = undefined;
 		target.connectionFailures = undefined;
 		target.lostConnection = undefined;
-		target.busySince = undefined;
+		target.busyAnswers = undefined;
 		stopWaitingToRetry();
 		emitChange();
 		processQueue();
@@ -571,7 +600,7 @@ export function createGalleryUploadController(
 			file.controller = undefined;
 			file.connectionFailures = undefined;
 			file.lostConnection = undefined;
-			file.busySince = undefined;
+			file.busyAnswers = undefined;
 			changed = true;
 		}
 		if (!changed) return;
@@ -694,6 +723,7 @@ export function createGalleryUploadController(
 	async function cancelPendingUploads(): Promise<void> {
 		paused = true;
 		stopWaitingToRetry();
+		stopWaitingForProcessing();
 		for (const file of files) {
 			if (file.status === "done") continue;
 			file.deleteRequested = true;
