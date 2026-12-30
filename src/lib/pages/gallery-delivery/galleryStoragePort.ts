@@ -18,6 +18,11 @@ export interface GalleryPresignResult {
 	uploadToken?: string;
 }
 
+/** The photo is stored, but could not be processed right now. Asking again later may work. */
+export class GalleryProcessingBusyError extends Error {}
+
+const TRY_LATER_STATUSES = [429, 502, 503, 504];
+
 export interface GalleryStoragePort {
 	startUploadSession(input: {
 		siteUrl: string;
@@ -323,7 +328,12 @@ export function createGalleryStoragePort(
 				PROCESS_TIMEOUT_MS,
 				signal,
 			);
-			if (!res.ok) throw await parseErrorResponse(res, "Processing failed");
+			if (!res.ok) {
+				const failure = await parseErrorResponse(res, "Processing failed");
+				throw TRY_LATER_STATUSES.includes(res.status)
+					? new GalleryProcessingBusyError(failure.message)
+					: failure;
+			}
    if (expectedSizeBytes !== undefined) {
     const result=await parseJsonObject(res,"Could not verify stored original");
     if(result.sizeBytes !== expectedSizeBytes) throw new Error("Stored original could not be verified. Deploy the matching gallery Worker before recovery.");
