@@ -5,7 +5,10 @@ const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 const PROCESS_TIMEOUT_MS = 60_000;
 const UPLOAD_CAPABILITY_HEADER = "X-Gallery-Upload-Token";
 const MULTIPART_PART_BYTES = 20 * 1024 * 1024;
-const UPLOAD_RETRY_DELAYS_MS = [250, 500] as const;
+const FIRST_RETRY_WAIT_MS = 250;
+const MAX_RETRY_WAIT_MS = 15_000;
+// About 15 minutes without a connection. Counted in tries, so a sleeping laptop keeps its place.
+const MAX_LOST_CONNECTION_TRIES = 65;
 
 export interface GalleryUploadSession {
 	token: string;
@@ -141,16 +144,44 @@ function isV2UploadUrl(value: unknown): value is string {
 	}
 }
 
-async function retryUpload<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-	for (const delay of [0, ...UPLOAD_RETRY_DELAYS_MS]) {
-		if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+async function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
+	await new Promise<void>((resolve) => {
+		const finish = () => {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", finish);
+			resolve();
+		};
+		const timer = setTimeout(finish, ms);
+		signal?.addEventListener("abort", finish, { once: true });
+	});
+	if (signal?.aborted) throw new Error("Request canceled");
+}
+
+/**
+ * Giving up means sending the whole file again, so a lost connection is waited out once parts are
+ * stored. Browsers report one as a TypeError from fetch. Other errors get `tries` attempts.
+ */
+async function retryUpload<T>(
+	operation: () => Promise<T>,
+	{ tries, partsStored, signal }: { tries: number; partsStored: boolean; signal?: AbortSignal },
+): Promise<T> {
+	let lost: TypeError | undefined;
+	let lostTries = 0;
+	let failedTries = 0;
+	for (let wait = FIRST_RETRY_WAIT_MS; ; wait = Math.min(wait * 2, MAX_RETRY_WAIT_MS)) {
 		try {
 			return await operation();
 		} catch (error) {
-			if (signal?.aborted || delay === UPLOAD_RETRY_DELAYS_MS.at(-1)) throw error;
+			if (signal?.aborted) throw error;
+			if (partsStored && error instanceof TypeError) {
+				lost = error;
+				lostTries += 1;
+			} else failedTries += 1;
+			// The upload queue starts a file again by itself only after a lost connection.
+			if (failedTries >= tries || lostTries >= MAX_LOST_CONNECTION_TRIES) throw lost ?? error;
 		}
+		await waitBeforeRetry(wait, signal);
 	}
-	throw new Error("Upload retry exhausted");
 }
 
 export function createGalleryStoragePort(
@@ -255,7 +286,7 @@ export function createGalleryStoragePort(
 				}
 				const session = { ...common, uploadId: created.uploadId };
 				try {
-					const parts = [];
+					const parts: Record<string, unknown>[] = [];
 					for (let offset = 0, partNumber = 1; offset < file.size; offset += partSize, partNumber++) {
 						const part = await retryUpload(async () => parseJsonObject(await fetchWithTimeout(
 							fetcher,
@@ -267,21 +298,23 @@ export function createGalleryStoragePort(
 							},
 							UPLOAD_TIMEOUT_MS,
 							signal,
-						), "Multipart upload failed"), signal);
+						), "Multipart upload failed"), { tries: 3, partsStored: parts.length > 0, signal });
 						parts.push(part);
 					}
-					const response = await fetchWithTimeout(
-						fetcher,
-						multipartEndpoint(endpoint, { ...session, action: "complete" }),
-						{
-							method: "POST",
-							headers: { ...headers, "Content-Type": "application/json" },
-							body: JSON.stringify({ parts }),
-						},
-						UPLOAD_TIMEOUT_MS,
-						signal,
-					);
-					if (!response.ok) throw await parseErrorResponse(response, "Upload failed");
+					await retryUpload(async () => {
+						const response = await fetchWithTimeout(
+							fetcher,
+							multipartEndpoint(endpoint, { ...session, action: "complete" }),
+							{
+								method: "POST",
+								headers: { ...headers, "Content-Type": "application/json" },
+								body: JSON.stringify({ parts }),
+							},
+							UPLOAD_TIMEOUT_MS,
+							signal,
+						);
+						if (!response.ok) throw await parseErrorResponse(response, "Upload failed");
+					}, { tries: 1, partsStored: true, signal });
 					return;
 				} catch (error) {
 					await fetchWithTimeout(

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createGalleryStoragePort } from "../src/lib/pages/gallery-delivery/galleryStoragePort";
 
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
@@ -203,6 +203,117 @@ describe("createGalleryStoragePort", () => {
 		});
 
 		expect(partAttempts).toBe(3);
+	});
+
+	describe("when the connection drops during a large upload", () => {
+		beforeEach(() => vi.useFakeTimers());
+		afterEach(() => vi.useRealTimers());
+
+		const lost = () => new TypeError("Failed to fetch");
+
+		/** Answers like the Worker, unless `fail` throws or returns a response of its own. */
+		function startUpload(fail: (action: string, partNumber: number) => Response | undefined) {
+			const actions: string[] = [];
+			const controller = new AbortController();
+			const port = createGalleryStoragePort({
+				fetch: async (input) => {
+					const { searchParams } = new URL(String(input));
+					const action = searchParams.get("action") ?? "";
+					const partNumber = Number(searchParams.get("partNumber"));
+					actions.push(partNumber ? `${action} ${partNumber}` : action);
+					return fail(action, partNumber) ?? jsonResponse({ uploadId: "upload-1", partNumber, etag: "etag" });
+				},
+				galleryWorkerUrl: "https://gallery-worker.example",
+			});
+			const upload = port.uploadFile({
+				file: { size: 60 * 1024 * 1024, slice: () => new Blob(["part"]) } as unknown as Blob,
+				r2Key: "angelsrest.online/gallery-1/original/film.mov",
+				uploadUrl: "/upload/put?key=film",
+				uploadToken: "worker-upload-token",
+				contentType: "video/quicktime",
+				uploadSessionToken: "session-token",
+				signal: controller.signal,
+			});
+			let result = "uploading";
+			upload.then(() => { result = "done"; }, (error: Error) => { result = error.message; });
+			return { actions, controller, result: () => result, upload };
+		}
+
+		it("sends only the interrupted part again, even after ten minutes", async () => {
+			const back = Date.now() + 10 * 60_000;
+			const { actions, result } = startUpload((action, partNumber) => {
+				if (action === "part" && partNumber === 3 && Date.now() < back) throw lost();
+				return undefined;
+			});
+
+			await vi.advanceTimersByTimeAsync(11 * 60_000);
+
+			expect(result()).toBe("done");
+			expect(actions.filter((action) => action !== "part 3")).toEqual(["create", "part 1", "part 2", "complete"]);
+		});
+
+		it("finishes the file when the connection drops at the very end", async () => {
+			let tries = 0;
+			const { actions, result } = startUpload((action) => {
+				if (action === "complete" && ++tries < 4) throw lost();
+				return undefined;
+			});
+
+			await vi.advanceTimersByTimeAsync(60_000);
+
+			expect(result()).toBe("done");
+			expect(actions).not.toContain("abort");
+			expect(actions.filter((action) => action === "create")).toHaveLength(1);
+		});
+
+		it("gives up after about 15 minutes and lets the queue start the file again", async () => {
+			const { actions, result } = startUpload((action, partNumber) => {
+				if (action === "part" && partNumber === 2) throw lost();
+				return undefined;
+			});
+
+			await vi.advanceTimersByTimeAsync(14 * 60_000);
+			expect(result()).toBe("uploading");
+			await vi.advanceTimersByTimeAsync(3 * 60_000);
+			expect(result()).toBe("Failed to fetch");
+			expect(actions.at(-1)).toBe("abort");
+		});
+
+		it("does not wait before anything is stored", async () => {
+			const { actions, result } = startUpload((action) => {
+				if (action === "part") throw lost();
+				return undefined;
+			});
+
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			expect(result()).toBe("Failed to fetch");
+			expect(actions).toEqual(["create", "part 1", "part 1", "part 1", "abort"]);
+		});
+
+		it("stops at once when paused while waiting", async () => {
+			const { actions, controller, upload } = startUpload((action, partNumber) => {
+				if (action === "part" && partNumber === 2) throw lost();
+				return undefined;
+			});
+			await vi.advanceTimersByTimeAsync(5 * 60_000);
+			const sent = actions.length;
+
+			controller.abort();
+
+			await expect(upload).rejects.toThrow("Request canceled");
+			expect(actions.slice(sent)).toEqual(["abort"]);
+		});
+
+		it.each([401, 500])("does not wait out a %i answer", async (status) => {
+			const { actions, result } = startUpload((action, partNumber) =>
+				action === "part" && partNumber === 2 ? textResponse("no", { status }) : undefined);
+
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			expect(result()).toBe(`Multipart upload failed: ${status} no`);
+			expect(actions.filter((action) => action === "part 2")).toHaveLength(3);
+		});
 	});
 
 	it.each([401, 403, 404])(
