@@ -86,6 +86,44 @@ describe("OrderDetailModal", () => {
 		unmount(component);
 	});
 
+	function summaryRows() {
+		return [...document.querySelectorAll(".order-summary .amount-row")].map((row) => [
+			row.querySelector("dt")?.textContent,
+			row.querySelector("dd")?.textContent,
+		]);
+	}
+
+	it("lists each item beside its amount", () => {
+		const component = mountModal(order());
+
+		const item = document.querySelector(".items-list .amount-row");
+		expect(item?.firstElementChild?.textContent).toBe("Print x 1");
+		expect(item?.querySelector(".amount")?.textContent).toBe("$100.00 USD");
+		unmount(component);
+	});
+
+	it("separates sales tax from the item subtotal when tax was charged", () => {
+		const component = mountModal(order({ total: 10_600, tax: 600 }));
+
+		expect(summaryRows()).toEqual([
+			["subtotal", "$100.00 USD"],
+			["sales tax", "$6.00 USD"],
+			["total", "$106.00 USD"],
+		]);
+		unmount(component);
+	});
+
+	it.each([
+		["no tax", {}],
+		["zero tax", { tax: 0 }],
+		["tax above the total", { tax: 10_001 }],
+	])("shows only the total for %s", (_label, overrides) => {
+		const component = mountModal(order(overrides));
+
+		expect(summaryRows()).toEqual([["total", "$100.00 USD"]]);
+		unmount(component);
+	});
+
 	it("shows legacy amounts only as unverified and never derives a net", () => {
 		const component = mountModal(
 			order({

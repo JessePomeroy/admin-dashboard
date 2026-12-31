@@ -7,6 +7,7 @@ export interface AdminOrder {
 	customerEmail: string;
 	customerName: string;
 	total: number;
+	tax?: number;
 	stripeFees?: number;
 	stripeFeeCurrency?: string;
 	stripeFeeChargeId?: string;
@@ -123,6 +124,17 @@ export function formatStripeMinorUnits(amount: number, currency: string | null):
 	} catch {
 		return `${String(amount)} minor units (${currency.toUpperCase()})`;
 	}
+}
+
+/** Sales tax charged on an order, or null when none was charged or the amounts cannot be trusted. */
+export function salesTaxMinorUnits(order: Pick<AdminOrder, "tax" | "total">): number | null {
+	return order.tax !== undefined
+		&& knownMinorUnits(order.tax)
+		&& order.tax > 0
+		&& knownMinorUnits(order.total)
+		&& order.tax <= order.total
+		? order.tax
+		: null;
 }
 
 export interface GrossPaymentGroup {
@@ -360,6 +372,7 @@ const CSV_HEADERS = [
 	"Fee Currency",
 	"Unverified Recorded Fee (Minor Units)",
 	"Gross Less Actual Stripe Fee (Minor Units)",
+	"Sales Tax (Minor Units)",
 	"Status",
 	"Notes",
 ];
@@ -388,6 +401,7 @@ export function buildOrdersCsv(orders: AdminOrder[]): string {
 				? ""
 				: fees.unverifiedRecordedFeeMinorUnits,
 			fees.grossLessActualFeeMinorUnits ?? "",
+			salesTaxMinorUnits(order) ?? "",
 			order.status || "",
 			order.notes || "",
 		];

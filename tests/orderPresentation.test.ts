@@ -257,6 +257,19 @@ describe("buildOrdersCsv", () => {
 		);
 	});
 
+	it("exports sales tax in its own column and leaves it blank when none was charged", () => {
+		const [header, taxed, untaxed] = buildOrdersCsv([
+			order({ total: 10_600, tax: 600 }),
+			order(),
+		]).split("\n");
+
+		expect(header).toContain(
+			"Gross Less Actual Stripe Fee (Minor Units),Sales Tax (Minor Units),Status",
+		);
+		expect(taxed).toContain('"","600","new"');
+		expect(untaxed).toContain('"","","new"');
+	});
+
 	it("exports legacy recorded values only in the unverified column", () => {
 		const csv = buildOrdersCsv([
 			order({

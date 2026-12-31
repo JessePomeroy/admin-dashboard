@@ -187,6 +187,8 @@ export interface Order extends ConvexDocument<"orders"> {
 	};
 	items: { productName: string; quantity: number; price: number }[];
 	subtotal?: number;
+	/** Sales tax in minor units, included in `total` and excluded from item prices. */
+	tax?: number;
 	total: number;
 	stripeFees?: number;
 	stripeFeeCurrency?: string;
