@@ -1,5 +1,14 @@
 # @jessepomeroy/admin
 
+## 7.0.3
+
+### Patch Changes
+
+- c31776f: Delivery uploads now wait when photo processing is busy, instead of marking those photos as failed. The other photos go on in the meantime. Hosts need no changes.
+- e60b71b: Open and reorder large client galleries without a freeze: the files are drawn in steps while scrolling.
+- 49300fe: A lost connection no longer restarts a large delivery upload from zero. The finished parts are kept and only the interrupted part is sent again, for up to about 15 minutes without a connection. The page keeps showing that the upload was interrupted, and a file paused while offline finishes after resume. Hosts need no changes.
+- 8e7418c: Attach print pictures and customer downloads to a product within seconds of their safety check finishing, instead of up to 65 seconds later.
+
 ## 7.0.2
 
 ### Patch Changes
