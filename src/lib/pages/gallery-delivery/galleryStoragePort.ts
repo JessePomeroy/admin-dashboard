@@ -5,7 +5,10 @@ const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 const PROCESS_TIMEOUT_MS = 60_000;
 const UPLOAD_CAPABILITY_HEADER = "X-Gallery-Upload-Token";
 const MULTIPART_PART_BYTES = 20 * 1024 * 1024;
-const UPLOAD_RETRY_DELAYS_MS = [250, 500] as const;
+const FIRST_RETRY_WAIT_MS = 250;
+const MAX_RETRY_WAIT_MS = 15_000;
+// About 15 minutes without a connection. Counted in tries, so a sleeping laptop keeps its place.
+const MAX_LOST_CONNECTION_TRIES = 65;
 
 export interface GalleryUploadSession {
 	token: string;
@@ -46,6 +49,8 @@ export interface GalleryStoragePort {
 		contentType: string;
 		uploadSessionToken: string;
 		signal?: AbortSignal;
+		/** Told when a large upload starts waiting for a lost connection, and when it carries on. */
+		onconnectionchange?: (connected: boolean) => void;
 	}): Promise<void>;
 	process(input: {
 	expectedSizeBytes?: number;
@@ -146,16 +151,58 @@ function isV2UploadUrl(value: unknown): value is string {
 	}
 }
 
-async function retryUpload<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-	for (const delay of [0, ...UPLOAD_RETRY_DELAYS_MS]) {
-		if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+async function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
+	await new Promise<void>((resolve) => {
+		const finish = () => {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", finish);
+			resolve();
+		};
+		const timer = setTimeout(finish, ms);
+		signal?.addEventListener("abort", finish, { once: true });
+	});
+	if (signal?.aborted) throw new Error("Request canceled");
+}
+
+interface UploadRetryOptions {
+	tries: number;
+	/** Giving up then means sending the whole file again, so a lost connection is waited out. */
+	partsStored: boolean;
+	signal?: AbortSignal;
+	onconnectionchange?: (connected: boolean) => void;
+}
+
+/** Browsers report a lost connection as a TypeError from fetch. Other errors get `tries` attempts. */
+async function retryUpload<T>(
+	operation: () => Promise<T>,
+	{ tries, partsStored, signal, onconnectionchange }: UploadRetryOptions,
+): Promise<T> {
+	let lostTries = 0;
+	let failedTries = 0;
+	for (let wait = FIRST_RETRY_WAIT_MS; ; wait = Math.min(wait * 2, MAX_RETRY_WAIT_MS)) {
 		try {
-			return await operation();
+			const result = await operation();
+			if (lostTries > 0) onconnectionchange?.(true);
+			return result;
 		} catch (error) {
-			if (signal?.aborted || delay === UPLOAD_RETRY_DELAYS_MS.at(-1)) throw error;
+			if (signal?.aborted) throw error;
+			if (partsStored && error instanceof TypeError) {
+				lostTries += 1;
+				if (lostTries === 1) onconnectionchange?.(false);
+			} else failedTries += 1;
+			if (failedTries >= tries || lostTries >= MAX_LOST_CONNECTION_TRIES) throw error;
 		}
+		await waitBeforeRetry(wait, signal);
 	}
-	throw new Error("Upload retry exhausted");
+}
+
+/** Chromium also reports a file it can no longer read (a removed card or drive) as a lost connection. */
+async function requireReadable(part: Blob): Promise<void> {
+	try {
+		await part.slice(0, 1).arrayBuffer();
+	} catch {
+		throw new Error("The file could not be read. Check that its card or drive is connected.");
+	}
 }
 
 export function createGalleryStoragePort(
@@ -237,6 +284,7 @@ export function createGalleryStoragePort(
 			uploadToken,
 			contentType,
 			signal,
+			onconnectionchange,
 		}) {
 			if (!uploadToken) throw new Error("Upload capability is required");
 			const endpoint = uploadUrl ? directEndpoint(uploadUrl, options.galleryWorkerUrl) : null;
@@ -259,34 +307,52 @@ export function createGalleryStoragePort(
 					throw new Error("Multipart upload response was invalid");
 				}
 				const session = { ...common, uploadId: created.uploadId };
-				try {
-					const parts = [];
-					for (let offset = 0, partNumber = 1; offset < file.size; offset += partSize, partNumber++) {
-						const part = await retryUpload(async () => parseJsonObject(await fetchWithTimeout(
+				let lostConnection: TypeError | undefined;
+				const send = async (params: Record<string, string | number>, init: RequestInit) => {
+					try {
+						return await fetchWithTimeout(
 							fetcher,
-							multipartEndpoint(endpoint, { ...session, action: "part", partNumber }),
+							multipartEndpoint(endpoint, { ...session, ...params }),
+							init,
+							UPLOAD_TIMEOUT_MS,
+							signal,
+						);
+					} catch (error) {
+						if (error instanceof TypeError) {
+							if (init.body instanceof Blob) await requireReadable(init.body);
+							lostConnection = error;
+						}
+						throw error;
+					}
+				};
+				try {
+					const parts: Record<string, unknown>[] = [];
+					for (let offset = 0, partNumber = 1; offset < file.size; offset += partSize, partNumber++) {
+						const part = await retryUpload(async () => parseJsonObject(await send(
+							{ action: "part", partNumber },
 							{
 								method: "PUT",
 								headers: { ...headers, "Content-Type": contentType },
 								body: file.slice(offset, offset + partSize),
 							},
-							UPLOAD_TIMEOUT_MS,
-							signal,
-						), "Multipart upload failed"), signal);
+						), "Multipart upload failed"), { tries: 3, partsStored: parts.length > 0, signal, onconnectionchange });
 						parts.push(part);
 					}
-					const response = await fetchWithTimeout(
-						fetcher,
-						multipartEndpoint(endpoint, { ...session, action: "complete" }),
-						{
+					let finishTries = 0;
+					await retryUpload(async () => {
+						finishTries += 1;
+						const response = await send({ action: "complete" }, {
 							method: "POST",
 							headers: { ...headers, "Content-Type": "application/json" },
 							body: JSON.stringify({ parts }),
-						},
-						UPLOAD_TIMEOUT_MS,
-						signal,
-					);
-					if (!response.ok) throw await parseErrorResponse(response, "Upload failed");
+						});
+						if (response.ok) return;
+						const refusal = await parseErrorResponse(response, "Upload failed");
+						// Every upload gets a key of its own, so the file there is this one: an earlier try
+						// finished it and only the answer was lost.
+						if (finishTries > 1 && refusal.message === "File already exists") return;
+						throw refusal;
+					}, { tries: 1, partsStored: true, signal, onconnectionchange });
 					return;
 				} catch (error) {
 					await fetchWithTimeout(
@@ -295,7 +361,9 @@ export function createGalleryStoragePort(
 						{ method: "DELETE", headers },
 						PROCESS_TIMEOUT_MS,
 					).catch(() => undefined);
-					throw error;
+					// The queue starts a file again by itself only after a lost connection. The upload
+					// permission may have run out during one, and then the next answer is a refusal.
+					throw signal?.aborted ? error : (lostConnection ?? error);
 				}
 			}
 			const requestInit = {

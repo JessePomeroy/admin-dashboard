@@ -56,6 +56,7 @@ export interface GalleryUploadFile {
 	checkpointId?: string;
 	connectionFailures?: number;
 	lostConnection?: boolean;
+	reconnecting?: boolean;
 	busyAnswers?: number;
 }
 
@@ -200,8 +201,9 @@ export function createGalleryUploadController(
 			deletingSelected,
 			paused,
 			waitingToRetry:
-				retryTimer !== undefined &&
-				files.some((file) => file.status === "pending" && file.lostConnection),
+				files.some((file) => file.reconnecting) ||
+				(retryTimer !== undefined &&
+					files.some((file) => file.status === "pending" && file.lostConnection)),
 			waitingForProcessing: unfinished.length > 0 && unfinished.every((file) => file.busyAnswers),
 			visibleCompletedCount,
 			totalCount: batchTotalCount,
@@ -388,6 +390,10 @@ export function createGalleryUploadController(
 					contentType,
 					uploadSessionToken,
 					signal,
+					onconnectionchange(connected) {
+						next.reconnecting = !connected;
+						emitChange();
+					},
 				});
 				next.originalUploaded = true;
 				throwIfCanceled(signal);
@@ -425,11 +431,17 @@ export function createGalleryUploadController(
 			options.onupload?.();
 		} catch (err) {
 			const message = err instanceof Error ? err.message : "Upload failed";
+			next.reconnecting = undefined;
 			if (message === "Request canceled" && next.pauseRequested && !next.deleting) {
 				try {
 					if (next.r2Key && !next.originalUploaded && !options.checkpoint) {
-						await deleteR2File(next.r2Key);
-						next.r2Key = undefined;
+						try {
+							await deleteR2File(next.r2Key);
+							next.r2Key = undefined;
+						} catch (cleanupError) {
+							// Paused while offline: the next try deletes that target before it starts.
+							if (!isConnectionFailure(cleanupError)) throw cleanupError;
+						}
 					}
 					next.status = "pending";
 					next.progress = next.originalUploaded ? 70 : 0;
