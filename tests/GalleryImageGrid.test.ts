@@ -214,6 +214,25 @@ describe("GalleryImageGrid", () => {
 		await unmount(component);
 	});
 
+	it("saves every file when more were drawn just after the drop", async () => {
+		const scrolling = stubScrolling();
+		const all = images(300);
+		const component = mountGrid({ images: all });
+		await tick();
+
+		// The drag library reports the list from the moment of the drop, 200 ms later.
+		const [first, second, ...rest] = all.slice(0, 120).map((file) => ({ ...file, id: file._id }));
+		await scrolling.toEnd();
+		zone.node?.dispatchEvent(new CustomEvent("finalize", { detail: { items: [second, first, ...rest] } }));
+		await vi.waitFor(() => expect(fixture.mutation).toHaveBeenCalledOnce());
+
+		const order = [second, first, ...all.slice(2)];
+		expect(fixture.mutation.mock.calls[0][1].updates).toEqual(order.map((file, index) => ({ id: file._id, order: index })));
+		expect(drawnFiles()).toEqual(order.slice(0, 240).map((file) => file.filename));
+
+		await unmount(component);
+	});
+
 	it("keeps the moved file in place when more files are drawn", async () => {
 		const scrolling = stubScrolling();
 		const all = images(200);

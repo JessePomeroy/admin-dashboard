@@ -76,10 +76,13 @@ function handleDndConsider(e: CustomEvent<{ items: typeof items }>) {
 }
 
 async function handleDndFinalize(e: CustomEvent<{ items: typeof items }>) {
-	items = e.detail.items;
+	// The dropped list is up to 200 ms old, so files drawn since then are missing from it as well.
+	const placed = new Set(e.detail.items.map((item) => item._id));
+	const isLeftOut = (image: GalleryImage) => !placed.has(image._id);
+	items = [...e.detail.items, ...images.slice(0, drawn).filter(isLeftOut).map(withDragId)];
 
-	// Save new order to Convex, with the files not drawn yet behind the others
-	const updates = [...items, ...images.slice(drawn)].map((item, index) => ({
+	// Save the order of the whole gallery to Convex, also of the files not drawn yet
+	const updates = [...e.detail.items, ...images.filter(isLeftOut)].map((item, index) => ({
 		id: toId(item._id),
 		order: index,
 	}));
