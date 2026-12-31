@@ -203,6 +203,53 @@ describe("catalog product artwork upload", () => {
 			.toEqual([DECLARATION.uploadHandle, DECLARATION.uploadHandle]);
 	});
 
+	it("checks a print picture every few seconds, honours a longer server wait, and stops after five minutes", async () => {
+		vi.useFakeTimers();
+		try {
+			const checkedAt: number[] = [];
+			const startedAt = Date.now();
+			let retryAfterMs = 1_000;
+			const complete = vi.fn(async () => {
+				checkedAt.push(Date.now() - startedAt);
+				return { status: "pending" as const, retryAfterMs };
+			});
+			const put = vi.fn(async () => {});
+			const upload = () => uploadCatalogProductArtwork(
+				{ name: "large.jpg", type: "image/jpeg", size: 21_000_000 } as File,
+				{
+					productKind: "print",
+					privatePrepareEndpoint: "/prepare",
+					privateCompleteEndpoint: "/complete",
+					mediaEndpoint: "/media",
+					createDisplayFile: async () => new File(["display"], "display.webp", { type: "image/webp" }),
+					uploadMedia: async () => DISPLAY_ASSET,
+					privateClient: {
+						newHandle: () => DECLARATION.uploadHandle,
+						declare: async () => DECLARATION,
+						prepare: async () => ({ uploadUrl: "/source", uploadToken: "token" }),
+						put,
+						complete,
+					},
+				},
+			).catch((error: unknown) => error);
+
+			const finished = upload();
+			await vi.advanceTimersByTimeAsync(12_000);
+			expect(checkedAt).toEqual([0, 5_000, 10_000]);
+			retryAfterMs = 60_000;
+			await vi.advanceTimersByTimeAsync(100_000);
+			expect(checkedAt).toEqual([0, 5_000, 10_000, 15_000, 75_000]);
+			retryAfterMs = 1_000;
+			await vi.advanceTimersByTimeAsync(400_000);
+			expect(await finished).toEqual(new TypeError("The image is still processing. Try again in a moment."));
+			expect(checkedAt.at(-1)).toBeLessThanOrEqual(305_000);
+			expect(put).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("bounds a pending verification and resumes the same upload on retry", async () => {
 		const file = { name: "large.jpg", type: "image/jpeg", size: 21_000_000 } as File;
 		const displayFile = new File(["display"], "large-display.webp", { type: "image/webp" });

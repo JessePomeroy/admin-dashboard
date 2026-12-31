@@ -11,6 +11,7 @@ import {
 	type CatalogProductArtworkStatus,
 } from "./catalogProductArtworkUpload";
 import type { CatalogEditorPaidFileRelation } from "./catalogProductEditor";
+import { VERIFICATION_WINDOW_MS, verificationDelayMs } from "./catalogVerificationWait";
 
 export type ProductUploadDraft = {
 	productId: string;
@@ -29,10 +30,6 @@ type DownloadOperation = {
 };
 type DownloadPhase = "idle" | "error" | "reading" | "preparing" | "uploading" | "completing" | "pending";
 
-const AUTO_CHECKS = 3;
-const AUTO_INTERVAL_MS = 65_000;
-const AUTO_WINDOW_MS = 305_000;
-
 /** Owns upload lifetimes, never draft mutations or publication authority. */
 export function createCatalogProductUploadSession(options: {
 	upload: { prepareEndpoint: string; completeEndpoint: string } | null;
@@ -45,7 +42,7 @@ export function createCatalogProductUploadSession(options: {
 	let relation = $state.raw<DownloadRelation | null>(null);
 	let version = $state("");
 	let manualReady = $state(false);
-	let automaticChecksRemaining = $state(0);
+	let checkingAutomatically = $state(false);
 	let automaticDeadline = 0;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let artworkController = $state.raw<AbortController | null>(null);
@@ -76,7 +73,7 @@ export function createCatalogProductUploadSession(options: {
 
 	function exposeManualCheck(operation: DownloadOperation) {
 		if (download !== operation) return;
-		automaticChecksRemaining = 0;
+		checkingAutomatically = false;
 		manualReady = true;
 		timer = undefined;
 		message = "Automatic verification checks are complete. Manual checking is available.";
@@ -84,28 +81,31 @@ export function createCatalogProductUploadSession(options: {
 
 	function scheduleCheck(operation: DownloadOperation, retryAfterMs: number) {
 		clearTimer();
-		if (automaticDeadline === 0) automaticDeadline = Date.now() + AUTO_WINDOW_MS;
-		const delay = Math.max(retryAfterMs, AUTO_INTERVAL_MS);
-		if (automaticChecksRemaining > 0 && Date.now() + delay <= automaticDeadline) {
+		if (automaticDeadline === 0) automaticDeadline = Date.now() + VERIFICATION_WINDOW_MS;
+		const waited = Date.now() + VERIFICATION_WINDOW_MS - automaticDeadline;
+		const delay = verificationDelayMs(waited, retryAfterMs);
+		if (checkingAutomatically && Date.now() + delay <= automaticDeadline) {
 			message = "Verification is still pending. It will be checked automatically.";
 			timer = setTimeout(() => {
 				timer = undefined;
 				if (download !== operation) return;
 				if (Date.now() >= automaticDeadline) return exposeManualCheck(operation);
-				automaticChecksRemaining -= 1;
-				void reconcile(operation);
+				void reconcile(operation, true);
 			}, delay);
 			return;
 		}
-		automaticChecksRemaining = 0;
+		checkingAutomatically = false;
 		message = "Automatic verification checks are complete. Check again when the action becomes available.";
 		timer = setTimeout(() => exposeManualCheck(operation), retryAfterMs);
 	}
 
-	async function reconcile(operation: DownloadOperation) {
+	async function reconcile(operation: DownloadOperation, automatic = false) {
 		if (!options.upload || download !== operation) return;
-		phase = "completing";
-		message = "Checking verified asset status…";
+		// Automatic checks come every few seconds, so the text on screen stays put.
+		if (!automatic) {
+			phase = "completing";
+			message = "Checking verified asset status…";
+		}
 		const result = await completeCatalogPrivateEditorUpload(
 			options.upload.completeEndpoint, operation.uploadHandle, operation.controller.signal,
 		).catch((error: unknown) => {
@@ -178,7 +178,7 @@ export function createCatalogProductUploadSession(options: {
 			declaration = null;
 			file = null;
 			if (download !== operation) return;
-			automaticChecksRemaining = AUTO_CHECKS;
+			checkingAutomatically = true;
 			automaticDeadline = 0;
 			await reconcile(operation);
 		} catch {
@@ -238,7 +238,7 @@ export function createCatalogProductUploadSession(options: {
 		selectedFile = null;
 		relation = null;
 		version = "";
-		automaticChecksRemaining = 0;
+		checkingAutomatically = false;
 		automaticDeadline = 0;
 		artworkController?.abort();
 		artworkController = null;
@@ -254,7 +254,7 @@ export function createCatalogProductUploadSession(options: {
 		get hasDownload() { return relation !== null; },
 		get version() { return version; },
 		set version(value: string) { version = value; },
-		get manualCheckVisible() { return phase === "pending" && automaticChecksRemaining === 0; },
+		get manualCheckVisible() { return phase === "pending" && !checkingAutomatically; },
 		get manualCheckReady() { return manualReady; },
 		selectDownload(file: File | null, nextRelation: DownloadRelation) {
 			if (disposed || download) return;

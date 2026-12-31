@@ -247,6 +247,15 @@ describe("catalog private editor browser upload protocol", () => {
 		});
 	});
 
+	it.each([
+		[401, "pending"], [429, "pending"], [502, "pending"], [503, "pending"],
+		[400, "failed"], [403, "failed"], [409, "failed"], [410, "failed"], [422, "failed"],
+	])("answers a check refused with %s as %s, because a sign-in failure can pass", async (status, outcome) => {
+		vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "refused" }, { status })));
+		expect(await completeCatalogPrivateEditorUpload("/api/private/complete", HANDLE))
+			.toMatchObject({ status: outcome });
+	});
+
 	it.each(["relative", "//other.example/path", "/path?query=1", "/path#fragment", "/a/../path"])(
 		"rejects a non-rooted or normalized endpoint: %s",
 		(endpoint) => expect(isRootedQuerylessEndpoint(endpoint)).toBe(false),

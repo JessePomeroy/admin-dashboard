@@ -105,8 +105,9 @@ describe("product upload session lifetime", () => {
 		await start();
 		await session.checkDownloadAgain();
 		expect(completeCatalogPrivateEditorUpload).toHaveBeenCalledTimes(1);
-		await vi.advanceTimersByTimeAsync(65_000 * 3);
-		expect(completeCatalogPrivateEditorUpload).toHaveBeenCalledTimes(4);
+		await vi.advanceTimersByTimeAsync(300_000);
+		// Every 5 s for two minutes, then every 15 s: 1 + 24 + 12.
+		expect(completeCatalogPrivateEditorUpload).toHaveBeenCalledTimes(37);
 		expect(session.manualCheckVisible).toBe(true);
 		expect(session.manualCheckReady).toBe(false);
 		await vi.advanceTimersByTimeAsync(2_000);
@@ -116,6 +117,23 @@ describe("product upload session lifetime", () => {
 		expect(attached).toHaveBeenCalledTimes(1);
 		expect(putCatalogPrivateEditorUpload).toHaveBeenCalledTimes(1);
 		expect(prepareCatalogPrivateEditorUpload).toHaveBeenCalledTimes(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("attaches a verified file within seconds and keeps the waiting text steady between checks", async () => {
+		vi.mocked(completeCatalogPrivateEditorUpload).mockResolvedValue({ status: "pending", retryAfterMs: 1_000 });
+		select(); await start();
+		const waiting = session.message;
+		const check = deferred<Awaited<ReturnType<typeof completeCatalogPrivateEditorUpload>>>();
+		vi.mocked(completeCatalogPrivateEditorUpload).mockReturnValueOnce(check.promise);
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(completeCatalogPrivateEditorUpload).toHaveBeenCalledTimes(2);
+		expect(session.phase).toBe("pending");
+		expect(session.message).toBe(waiting);
+		expect(session.manualCheckVisible).toBe(false);
+		check.resolve({ status: "verified", asset: DOWNLOAD });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(attached).toHaveBeenCalledTimes(1);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
