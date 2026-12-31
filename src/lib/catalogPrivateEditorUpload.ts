@@ -456,7 +456,8 @@ export async function completeCatalogPrivateEditorUpload(
 	}
 	await response.body?.cancel().catch(() => undefined);
 	abortIfRequested(signal);
-	return [400, 401, 403, 409, 410, 422].includes(response.status)
+	// A sign-in check that fails for a moment also answers 401. It says nothing about the file.
+	return [400, 403, 409, 410, 422].includes(response.status)
 		? { status: "failed" }
 		: { status: "pending", retryAfterMs: delay };
 }

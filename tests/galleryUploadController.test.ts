@@ -866,6 +866,59 @@ describe("uploads that lose their connection", () => {
 		expect(controller.getSnapshot().completedCount).toBe(5);
 	});
 
+	it("says that a large file is waiting for the connection until it carries on", async () => {
+		const uploads: Parameters<GalleryStoragePort["uploadFile"]>[0][] = [];
+		const storage = createStorage({
+			uploadFile: vi.fn(async (input) => {
+				uploads.push(input);
+				await new Promise((resolve) => setTimeout(resolve, 60_000));
+			}),
+		});
+		const { controller } = createController({ storage });
+		controller.addFiles(names(1));
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(controller.getSnapshot().waitingToRetry).toBe(false);
+		uploads[0].onconnectionchange?.(false);
+		expect(controller.getSnapshot().waitingToRetry).toBe(true);
+		uploads[0].onconnectionchange?.(true);
+		expect(controller.getSnapshot().waitingToRetry).toBe(false);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(controller.getSnapshot().completedCount).toBe(1);
+	});
+
+	it("keeps a file that is paused while offline, and finishes it after resume", async () => {
+		let online = false;
+		const deleted: string[] = [];
+		const storage = createStorage({
+			presign: vi.fn(async () => ({
+				r2Key: `site/gallery/original/try-${vi.mocked(storage.presign).mock.calls.length}`,
+				uploadUrl: "/upload",
+			})),
+			uploadFile: vi.fn(async ({ signal }) => {
+				if (online) return;
+				await new Promise((_, reject) =>
+					signal?.addEventListener("abort", () => reject(new Error("Request canceled"))));
+			}),
+			delete: vi.fn(async ({ r2Key }) => {
+				if (!online) throw new TypeError("Failed to fetch");
+				deleted.push(r2Key);
+			}),
+		});
+		const { controller, addImage } = createController({ storage });
+		controller.addFiles(names(1));
+		await vi.advanceTimersByTimeAsync(1_000);
+		controller.pauseUploads();
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(statuses(controller.getSnapshot())).toEqual(["pending"]);
+
+		online = true;
+		controller.resumeUploads();
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(controller.getSnapshot().completedCount).toBe(1);
+		expect(deleted).toEqual(["site/gallery/original/try-1"]);
+		expect(addImage.mock.calls.map(([input]) => input.r2Key)).toEqual(["site/gallery/original/try-2"]);
+	});
+
 	it("does not start again after leaving or deleting during the wait", async () => {
 		for (const leave of ["dispose", "deleteSelectedFiles"] as const) {
 			const storage = createStorage({

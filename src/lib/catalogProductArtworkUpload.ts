@@ -14,11 +14,10 @@ import {
 	type CmsMediaUploadStatus,
 } from "./cmsMediaUpload";
 import type { CatalogProductKind } from "./catalogProductEditor";
+import { VERIFICATION_WINDOW_MS, verificationDelayMs } from "./catalogVerificationWait";
 import type { PortfolioMediaAsset } from "./portfolioEditor";
 
 const DISPLAY_EDGE_MAX = 4_096;
-const RETRY_FLOOR_MS = 65_000;
-const VERIFICATION_CHECK_LIMIT = 4;
 
 export type CatalogProductArtworkStatus =
 	| "preparing"
@@ -169,7 +168,7 @@ export async function createCatalogProductDisplayFile(
 function waitForRetry(delayMs: number, signal?: AbortSignal) {
 	abortIfRequested(signal);
 	return new Promise<void>((resolve, reject) => {
-		const timeout = setTimeout(done, Math.max(RETRY_FLOOR_MS, delayMs));
+		const timeout = setTimeout(done, delayMs);
 		function done() {
 			signal?.removeEventListener("abort", aborted);
 			resolve();
@@ -260,11 +259,12 @@ export async function uploadCatalogProductArtwork(
 			}
 		}
 		options.onStatus?.("processing");
-		const verificationCheckLimit = options.verificationCheckLimit ?? VERIFICATION_CHECK_LIMIT;
+		const verificationCheckLimit = options.verificationCheckLimit ?? Number.MAX_SAFE_INTEGER;
 		if (!Number.isSafeInteger(verificationCheckLimit) || verificationCheckLimit < 1) {
 			throw new TypeError("The verification check limit is invalid");
 		}
 		let verificationChecks = 0;
+		const verificationStartedAt = Date.now();
 		while (true) {
 			abortIfRequested(options.signal);
 			const completion = await privateClient.complete(
@@ -288,10 +288,12 @@ export async function uploadCatalogProductArtwork(
 				options.onCheckpoint?.(checkpoint);
 				break;
 			}
-			if (verificationChecks >= verificationCheckLimit) {
+			const waitedMs = Date.now() - verificationStartedAt;
+			const delayMs = verificationDelayMs(waitedMs, completion.retryAfterMs);
+			if (verificationChecks >= verificationCheckLimit || waitedMs + delayMs > VERIFICATION_WINDOW_MS) {
 				throw new TypeError("The image is still processing. Try again in a moment.");
 			}
-			await wait(completion.retryAfterMs, options.signal);
+			await wait(delayMs, options.signal);
 		}
 	}
 
