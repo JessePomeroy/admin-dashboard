@@ -2589,7 +2589,7 @@ describe("draft-only product editor", () => {
 		await vi.waitFor(() => expect(document.body.textContent).toContain("checked automatically"));
 		expect(button("cancel")).toBeUndefined();
 		expect(button("upload file")?.disabled).toBe(true);
-		await vi.advanceTimersByTimeAsync(65_000 * 3); await tick();
+		await vi.advanceTimersByTimeAsync(300_000); await tick();
 		expect(button("check again")?.disabled).toBe(true);
 		await vi.advanceTimersByTimeAsync(1_000); await tick();
 		expect(button("check again")?.disabled).toBe(false);
