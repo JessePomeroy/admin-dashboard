@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GalleryStoragePort } from "../src/lib/pages/gallery-delivery/galleryStoragePort";
+import {
+	GalleryProcessingBusyError,
+	type GalleryStoragePort,
+} from "../src/lib/pages/gallery-delivery/galleryStoragePort";
 import {
 	createGalleryUploadController,
 	type GalleryUploadSnapshot,
@@ -935,6 +938,117 @@ describe("uploads that lose their connection", () => {
 			await vi.advanceTimersByTimeAsync(60_000);
 			expect(storage.presign).toHaveBeenCalledTimes(calls);
 			expect(controller.getSnapshot().files).toEqual([]);
+		}
+	});
+});
+
+describe("uploads while photo processing is busy", () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => vi.useRealTimers());
+
+	const names = (count: number) =>
+		Array.from({ length: count }, (_, index) => file(`photo-${index}.jpg`));
+
+	/** Processing takes a second, and refuses the photos `busy` names. */
+	function busyStorage(busy: (r2Key: string) => boolean) {
+		return createStorage({
+			process: vi.fn(async ({ r2Key }) => {
+				await new Promise((resolve) => setTimeout(resolve, 1_000));
+				if (busy(r2Key)) throw new GalleryProcessingBusyError("Processing failed: 503");
+			}),
+		});
+	}
+
+	it("finishes every photo by itself, sending each one once", async () => {
+		const start = Date.now();
+		const storage = busyStorage(() => {
+			const elapsed = Date.now() - start;
+			return elapsed > 5_000 && elapsed < 65_000;
+		});
+		const { controller, addImage } = createController({ storage });
+		controller.addFiles(names(60));
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(controller.getSnapshot()).toMatchObject({ hasErrors: false, waitingForProcessing: true });
+
+		await vi.advanceTimersByTimeAsync(80_000);
+		expect(controller.getSnapshot()).toMatchObject({
+			completedCount: 60,
+			hasErrors: false,
+			waitingForProcessing: false,
+		});
+		expect(storage.uploadFile).toHaveBeenCalledTimes(60);
+		expect(storage.startUploadSession).toHaveBeenCalledTimes(1);
+		expect(addImage).toHaveBeenCalledTimes(60);
+	});
+
+	it("uploads the other photos without waiting for the ones that are refused", async () => {
+		const storage = busyStorage((r2Key) => Number(/\d+/.exec(r2Key)?.[0]) < 30);
+		const { controller } = createController({ storage });
+		controller.addFiles(names(90));
+		await vi.advanceTimersByTimeAsync(31_000);
+		expect(controller.getSnapshot()).toMatchObject({ completedCount: 60, hasErrors: false });
+		expect(storage.uploadFile).toHaveBeenCalledTimes(90);
+	});
+
+	it("keeps every photo of a large batch through a long outage, asking only now and then", async () => {
+		const start = Date.now();
+		const storage = busyStorage(() => Date.now() - start < 10 * 60_000);
+		const { controller } = createController({ storage });
+		controller.addFiles(names(100));
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		expect(controller.getSnapshot()).toMatchObject({ completedCount: 0, hasErrors: false });
+		expect(vi.mocked(storage.process).mock.calls.length).toBeLessThan(250);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(controller.getSnapshot()).toMatchObject({ completedCount: 100, hasErrors: false });
+		expect(storage.uploadFile).toHaveBeenCalledTimes(100);
+	});
+
+	it("does not count the time a laptop sleeps", async () => {
+		let busy = true;
+		const storage = busyStorage(() => busy);
+		const { controller } = createController({ storage });
+		controller.addFiles(names(1));
+		await vi.advanceTimersByTimeAsync(10_000);
+		vi.setSystemTime(Date.now() + 60 * 60_000);
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(controller.getSnapshot()).toMatchObject({ hasErrors: false, waitingForProcessing: true });
+		busy = false;
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(controller.getSnapshot()).toMatchObject({ completedCount: 1, hasErrors: false });
+	});
+
+	it("gives up on photos that can never be processed and uploads the others", async () => {
+		const storage = busyStorage((r2Key) => /photo-[012]\.jpg$/.test(r2Key));
+		const { controller } = createController({ storage });
+		controller.addFiles(names(20));
+		await vi.advanceTimersByTimeAsync(4 * 60_000);
+		expect(controller.getSnapshot()).toMatchObject({
+			completedCount: 17,
+			retryableErrorCount: 3,
+			waitingForProcessing: false,
+		});
+		expect(storage.process).toHaveBeenCalledTimes(17 + 3 * 15);
+
+		const calls = vi.mocked(storage.process).mock.calls.length;
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		expect(storage.process).toHaveBeenCalledTimes(calls);
+		vi.mocked(storage.process).mockResolvedValue(undefined);
+		controller.retryAllUploads();
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(controller.getSnapshot()).toMatchObject({ completedCount: 20, hasErrors: false });
+	});
+
+	it("does not ask again after pausing or deleting", async () => {
+		for (const stop of ["pauseUploads", "deleteSelectedFiles"] as const) {
+			const storage = busyStorage(() => true);
+			const { controller } = createController({ storage });
+			controller.addFiles(names(3));
+			await vi.advanceTimersByTimeAsync(10_000);
+			if (stop === "deleteSelectedFiles") controller.toggleSelectAll();
+			await controller[stop]();
+			const calls = vi.mocked(storage.process).mock.calls.length;
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(storage.process).toHaveBeenCalledTimes(calls);
 		}
 	});
 });

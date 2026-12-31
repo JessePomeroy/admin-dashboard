@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createGalleryStoragePort } from "../src/lib/pages/gallery-delivery/galleryStoragePort";
+import {
+	createGalleryStoragePort,
+	GalleryProcessingBusyError,
+} from "../src/lib/pages/gallery-delivery/galleryStoragePort";
 
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
 	return Response.json(body, init);
@@ -487,4 +490,19 @@ describe("createGalleryStoragePort", () => {
 			uploadSessionToken: "session-token",
 		})).rejects.toThrow("Processing failed: 404 missing");
 	});
+
+	it.each([[503, true], [504, true], [422, false], [500, false]])(
+		"says whether a photo refused with %s may be processed later",
+		async (status, later) => {
+			const port = createGalleryStoragePort({
+				fetch: createFetchMock(async () => textResponse("no", { status })),
+			});
+			const failure = await port.process({
+				r2Key: "angelsrest.online/gallery-1/original/photo.jpg",
+				uploadSessionToken: "session-token",
+			}).catch((error: unknown) => error);
+			expect(failure).toHaveProperty("message", `Processing failed: ${status} no`);
+			expect(failure instanceof GalleryProcessingBusyError).toBe(later);
+		},
+	);
 });
